@@ -817,7 +817,7 @@ class TestUpdateCheck(unittest.TestCase):
 
     def test_app_version_constant_exists(self):
         from desktop.app import APP_VERSION
-        self.assertEqual(APP_VERSION, "v2.4.0")
+        self.assertEqual(APP_VERSION, "v2.5.0")
 
     def test_app_version_in_title(self):
         from desktop.app import APP_VERSION, PSVSizingApp
@@ -1035,8 +1035,8 @@ class TestV230Modules(unittest.TestCase):
 
     def test_core_version_is_v236(self):
         from core import __version__, __version_tag__
-        self.assertEqual(__version__, "2.4.0")
-        self.assertEqual(__version_tag__, "v2.4.0")
+        self.assertEqual(__version__, "2.5.0")
+        self.assertEqual(__version_tag__, "v2.5.0")
 
     def test_liquid_relief_multivalve(self):
         from core.liquid_relief import calculate_liquid_relief_area

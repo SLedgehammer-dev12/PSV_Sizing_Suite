@@ -35,7 +35,7 @@ jobs:
         env:
           PSV_AUTH_FILE: ${{ runner.temp }}/psv_auth.json
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest tests/test_suite.py -q
+        run: python scripts/verify_quality_gate.py
 
   build-windows:
     name: Build Windows App & Installer
@@ -124,17 +124,33 @@ jobs:
             --target-architecture arm64 \
             --noupx \
             --hidden-import desktop.auth \
+            --hidden-import desktop.base_tab \
+            --hidden-import desktop.theme \
             --hidden-import desktop.tabs \
             --hidden-import desktop.tabs_extra \
             --hidden-import desktop.workers \
             --hidden-import desktop.graph_window \
             --hidden-import desktop.vendor_window \
             --hidden-import desktop.report_generator \
+            --hidden-import desktop.db_window \
+            --hidden-import desktop.piping_window \
+            --hidden-import desktop.self_test_window \
+            --hidden-import desktop.unit_converter_window \
+            --hidden-import desktop.viewer_3d \
             --hidden-import core.kb_coefficient \
             --hidden-import core.units \
             --hidden-import core.piping \
             --hidden-import core.valve_types \
             --hidden-import core.advanced_sizing \
+            --hidden-import core.direct_integration \
+            --hidden-import core.geometry_3d \
+            --hidden-import core.self_test \
+            --hidden-import core.storage \
+            --hidden-import core.engine \
+            --hidden-import core.thermo_props \
+            --hidden-import mpl_toolkits.mplot3d \
+            --hidden-import mpl_toolkits.mplot3d.art3d \
+            --hidden-import sqlite3 \
             --hidden-import pydantic \
             --hidden-import email \
             --hidden-import importlib.metadata \

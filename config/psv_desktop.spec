@@ -80,16 +80,25 @@ hidden_imports = [
     'core.vendor_catalog', 'core.valve_selection',
     'core.liquid_relief', 'core.gas_relief', 'core.two_phase',
     'core.fire_scenarios', 'core.thermal_expansion', 'core.blowby',
-    'core.advanced_sizing',
+    'core.advanced_sizing', 'core.direct_integration',
+    'core.geometry_3d', 'core.self_test', 'core.storage',
+    'core.engine', 'core.thermo_props', 'core.constants',
+    'core.validation', 'core.noise', 'core.reaction_force',
+    'sqlite3',
     # Desktop UI
-    'desktop', 'desktop.auth', 'desktop.app', 'desktop.tabs',
-    'desktop.tabs_extra', 'desktop.workers', 'desktop.vendor_window',
+    'desktop', 'desktop.auth', 'desktop.app', 'desktop.base_tab',
+    'desktop.theme', 'desktop.tabs', 'desktop.tabs_extra',
+    'desktop.workers', 'desktop.vendor_window',
     'desktop.report_generator', 'desktop.graph_window',
+    'desktop.db_window', 'desktop.piping_window',
+    'desktop.self_test_window', 'desktop.unit_converter_window',
+    'desktop.viewer_3d',
     # GUI framework
     'PyQt5', 'PyQt5.QtCore', 'PyQt5.QtGui', 'PyQt5.QtWidgets',
-    # Plotting
+    # Plotting & 3D
     'matplotlib', 'matplotlib.backends.backend_qt5agg',
     'matplotlib.figure', 'matplotlib.pyplot',
+    'mpl_toolkits.mplot3d', 'mpl_toolkits.mplot3d.art3d',
     # matplotlib Qt5Agg backend needs QtSvg
     'PyQt5.QtSvg',
     # Scientific
@@ -109,7 +118,7 @@ excludes = [
     'PyQt5.QtBluetooth', 'PyQt5.QtPositioning',
     'PyQt5.QtMultimedia', 'PyQt5.QtSensors',
     'xmlrpc', 'pydoc',
-    'ensurepip', 'turtle', 'sqlite3',
+    'ensurepip', 'turtle',
     'scipy', 'sympy', 'pandas.io',
     'cv2',
 ]

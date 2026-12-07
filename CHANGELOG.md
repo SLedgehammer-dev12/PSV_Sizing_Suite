@@ -1,20 +1,21 @@
 # Changelog
 
-## Unreleased — Termodinamik İyileştirme ve Hesaplama Doğruluğu
+## v2.5.0 — Annex B/C İki-Fazlı Motoru, Fanno Borulama, 3D Görüntüleyici, EPC Datasheet ve Güvenlik Sertleştirmesi (2026-12-07)
 
-### 🔧 Formülasyon tutarlılığı ve düzeltmeler
-- **Pilot gaz Kb:** Pilot subkritik daldaki `get_kb(..., "conventional")` araması kaldırıldı; pilot kapasite karşı basınçtan bağımsız sayıldığından Kb=1.0 varsayılır (açık mühendislik override'ı hariç). Subkritik F2 denklemi (API 520 Part I Eq 16) konvansiyonel dalla aynı doğrultuda Kb terimi içermez; engine provenance metni güncellendi.
-- **Viskoz sıvı orifis yakınsama denetimi:** `core/liquid_relief.py` ve `core/valve_types.py` (pilot sıvı) döngülerinde orifis seçim yakınsaması (`Orifice_Iteration_Converged`) izlenir. 10 iterasyonda salınan orifis boyutları için `core/engine.py` uyarısı üretilir ve doğrulama durumu `review-required` olarak etiketlenir.
-- **Subcooled flashing (Annex C.2.3):** `calculate_subcooled_flashing_area_usc` USC sarmalayıcısı eklendi; `ReliefCase(service="two_phase_subcooled")` motora bağlandı.
-- **Boru değerlendirmesi:** `pipe_id_in` verildiğinde giriş %3 / çıkış %10 kuralları (API 520-II §7.3) hesaplanıp uyarılara işlenir.
+### 🔧 Formülasyon tutarlılığı ve yeni mühendislik çözücüleri
+- **Tam API 520 Annex C İki-Fazlı Motor (`core/two_phase.py`):** Mevcut Flashing $\omega$ ve Subcooled Flashing (Annex C.2.3) yanına `Non-Flashing / Frozen (ω = α0/k)`, `Close-Boiling Analitik ω` ve `Flashing + Non-Condensable Gas (Annex C.2.2)` çözücüleri + 3 yeni FastAPI uç noktası ve rehberli 5-rejimli Masaüstü sekmesi eklendi.
+- **API 526 Flanş Kodu, Rated Flow & Non-Std Orifis (`core/valve_selection.py`, `desktop/base_tab.py`):** Seçilen orifis yanında API 526 giriş×orifis×çıkış kodu (`1 D 2`..`8 T 10`), canlı Anma Debisi (Rated Flow), isteğe bağlı standart dışı orifis alanı girişi ve `Balanced Bellows Pset ≤ 50 psig` uyarısı eklendi.
+- **Pilot gaz Kb:** Pilot subkritik daldaki `get_kb(..., "conventional")` araması kaldırıldı; pilot kapasite karşı basınçtan bağımsız sayıldığından Kb=1.0 varsayılır (açık mühendislik override'ı hariç).
+- **Viskoz sıvı orifis yakınsama denetimi:** `core/liquid_relief.py` ve `core/valve_types.py` (pilot sıvı) döngülerinde orifis seçim yakınsaması (`Orifice_Iteration_Converged`) izlenir.
+- **Subcooled flashing & Boru değerlendirmesi:** `calculate_subcooled_flashing_area_usc` USC sarmalayıcısı (`ReliefCase`) ve `pipe_id_in` ile giriş %3 / çıkış %10 kuralları (API 520-II §7.3) entegre edildi.
 
-### 🖥️ Masaüstü ve Web Arayüz İyileştirmeleri (PyQt5, Streamlit & React)
-- **Yeni Mühendislik Araçları ve Kalıcı Proje DB:** API 520 Annex B Doğrudan Sayısal Entegrasyon (`core/direct_integration.py`), Fanno sıkıştırılabilir boru kaybı ve %3 giriş kuralı (`core/piping.py`, `desktop/piping_window.py`), SQLite proje/revizyon veritabanı (`core/storage.py`, `desktop/db_window.py`), etkileşimli 3D STL/OBJ PSV görüntüleyici (`core/geometry_3d.py`, `desktop/viewer_3d.py`), otomatik 14 benchmark IQ/OQ doğrulama modülü (`core/self_test.py`, `desktop/self_test_window.py`) ve anlık birim dönüştürücü (`core/units.py`, `desktop/unit_converter_window.py`) eklendi.
-- **Ergonomi ve Görsel Bütünlük:** PyQt5 tüm sekmeler (2 sütunlu kompakt grid düzeni, orifis doluluk göstergeleri, mnemonik/kırpılma temizliği, güvenli `_start_worker` `QThread` yaşam döngüsü), Streamlit ve React Ant Design arayüzleri tutarlı Swiss Industrial tasarım sistemine geçirildi.
-- **Güvenlik ve FastAPI Sertleştirmesi:** Non-loopback API bind için fail-closed `PSV_API_KEY` zorunluluğu, SQLite CRUD uç noktaları için önbellekli bağlantı ve Pydantic `allow_inf_nan=False`/uzunluk sınırları, `Dockerfile` kalıcı auth dizini ve CI en düşük yetki izinleri uygulandı.
+### 🖥️ Masaüstü, Web ve EPC Raporlama İyileştirmeleri (PyQt5, Streamlit & React)
+- **Yeni Mühendislik Araçları ve Kalıcı Proje DB:** API 520 Annex B Doğrudan Sayısal Entegrasyon (`core/direct_integration.py`), Fanno sıkıştırılabilir boru kaybı (`core/piping.py`, `desktop/piping_window.py`), SQLite proje/revizyon veritabanı (`core/storage.py`, `desktop/db_window.py`), etkileşimli 3D STL/OBJ PSV görüntüleyici (`core/geometry_3d.py`, `desktop/viewer_3d.py`), otomatik 14 benchmark IQ/OQ doğrulama modülü (`core/self_test.py`, `desktop/self_test_window.py`) ve anlık birim dönüştürücü (`core/units.py`, `desktop/unit_converter_window.py`) eklendi.
+- **Resmi EPC Datasheet (`desktop/report_generator.py`):** Document No., Job No., Client, PSV Tag, Revizyon/Onay imza tablosu ve mühendislik varsayımları `html.escape()` XSS korumasıyla eklendi.
+- **Ergonomi ve Güvenlik Sertleştirmesi:** PyQt5 tüm sekmeler (2 sütunlu kompakt grid düzeni, `warning_banner`, orifis doluluk göstergeleri, `_start_worker` `QThread` yaşam döngüsü), Streamlit ve React Ant Design arayüzleri Swiss Industrial tasarım sistemine geçirildi; fail-closed `PSV_API_KEY`, SQLite önbellek/Pydantic `allow_inf_nan=False`, `Dockerfile` kalıcı auth ve PyInstaller `v2.5.0` paketlemesi tamamlandı.
 
 ### 🧪 Test
-- Unit + API + E2E (PyQt5 offscreen, FastAPI, Streamlit, React kontratları ve çapraz birim matrisi) kapsamıyla toplam **272 test (272/272 geçiş)** doğrulandı.
+- Unit + API + E2E (PyQt5 offscreen, FastAPI, Streamlit, React kontratları, 5 iki-fazlı rejim ve çapraz birim matrisi) kapsamıyla toplam **274 test (274/274 geçiş)** doğrulandı.
 
 ## v2.4.0 — Standart Doğrulama Turu, Birleşik Motor ve Güvenlik Sertleştirmesi
 
