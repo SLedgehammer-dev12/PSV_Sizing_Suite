@@ -212,6 +212,7 @@ def calculate_direct_integration_area(
     p_valid = [float(p_grid[0])]
     t_curr = t1_k
     truncated = False
+    consecutive_failures = 0
     for i in range(1, n_steps):
         p_val = float(p_grid[i])
         try:
@@ -224,13 +225,17 @@ def calculate_direct_integration_area(
                 raise ValueError(f"CoolProp returned invalid density {rho_val!r}")
             rho_list.append(rho_val)
             p_valid.append(p_val)
+            consecutive_failures = 0
         except Exception:
-            if len(rho_list) < 2:
-                raise
-            truncated = True
-            break
+            consecutive_failures += 1
+            if consecutive_failures >= 3 or i == (n_steps - 1):
+                truncated = True
+                break
+            continue
 
     n_valid = len(rho_list)
+    if n_valid < 2:
+        raise ValueError("Direct integration failed to evaluate sufficient valid states.")
     g_arr = np.zeros(n_valid, dtype=float)
     integral_vdp = 0.0
     for i in range(1, n_valid):

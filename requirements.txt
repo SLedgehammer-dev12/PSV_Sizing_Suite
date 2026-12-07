@@ -1,5 +1,5 @@
 PyQt5>=5.15,<6.0
-CoolProp>=6.4,<7.0
+CoolProp>=6.4,<8.0
 numpy>=1.26,<2.0
 matplotlib>=3.8,<4.0
 streamlit>=1.40,<2.0
