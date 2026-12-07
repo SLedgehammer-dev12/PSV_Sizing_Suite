@@ -1,5 +1,7 @@
 import sys
 import os
+import math
+import hashlib
 import unittest
 import json
 import tempfile
@@ -409,14 +411,12 @@ class TestAuth(unittest.TestCase):
         with open(auth.AUTH_FILE, 'r') as f:
             data = json.load(f)
         self.assertFalse(data.get("user_must_change", True))
-        auth.change_password("user", "123456")
 
     def test_must_change_password_function(self):
         import desktop.auth as auth
         auth.init_auth()
         auth.change_password("user", "newsecurepass")
         self.assertFalse(auth.must_change_password("user"))
-        auth.change_password("user", "123456")
 
     def test_pbkdf2_hash_format(self):
         import desktop.auth as auth
@@ -642,12 +642,55 @@ class TestWebAppConfig(unittest.TestCase):
         self.assertIn('5. Fire Unwetted', content)
         self.assertIn('6. Thermal Expansion', content)
 
+    def test_web_app_liquid_has_valve_type_options(self):
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web_app.py'), 'r', encoding='utf-8') as f:
+            content = f.read()
+        self.assertIn('balanced_bellows', content)
+        self.assertIn('Orifice_Iteration_Converged', content)
+
+    def test_web_app_display_results_warning_on_non_convergence(self):
+        from web_app import display_results
+        with patch('streamlit.warning') as mock_warn, \
+             patch('streamlit.error'), \
+             patch('streamlit.columns', return_value=(MagicMock(), MagicMock(), MagicMock())), \
+             patch('streamlit.markdown'):
+            res = {
+                'Required_Area_sqin': 1.25,
+                'Required_Area_Final_sqin': 1.25,
+                'Selected_Orifice_Letter': 'K',
+                'Selected_Orifice_Area_sqin': 1.838,
+                'Orifice_Iteration_Converged': False,
+            }
+            display_results(res)
+            mock_warn.assert_called()
+            warn_msg = str(mock_warn.call_args[0][0]).lower()
+            self.assertIn('yakinsamadi', warn_msg)
+
+    def test_web_app_display_results_error_on_multiple_valves(self):
+        from web_app import display_results
+        with patch('streamlit.warning'), \
+             patch('streamlit.error') as mock_err, \
+             patch('streamlit.columns', return_value=(MagicMock(), MagicMock(), MagicMock())), \
+             patch('streamlit.markdown'):
+            res = {
+                'Required_Area_sqin': 30.0,
+                'Required_Area_Final_sqin': 30.0,
+                'Selected_Orifice_Letter': 'Multiple Valves Required',
+                'Selected_Orifice_Area_sqin': 0,
+                'Orifice_Iteration_Converged': True,
+            }
+            display_results(res)
+            mock_err.assert_called()
+            err_msg = str(mock_err.call_args[0][0]).lower()
+            self.assertIn('orifisini', err_msg)
+
+
 
 class TestSchemaVersion(unittest.TestCase):
 
     def test_schema_version_constant_is_22(self):
         from desktop.app import SCHEMA_VERSION
-        self.assertEqual(SCHEMA_VERSION, '2.3')
+        self.assertEqual(SCHEMA_VERSION, '2.5')
 
     def test_save_uses_v22_schema(self):
         from desktop.app import SCHEMA_VERSION, PSVSizingApp
@@ -658,7 +701,7 @@ class TestSchemaVersion(unittest.TestCase):
         window = PSVSizingApp(role="user")
         inputs, _ = window.extract_tab_data(window.tabs.currentWidget())
         inputs['__schema_version__'] = SCHEMA_VERSION
-        self.assertEqual(inputs['__schema_version__'], '2.3')
+        self.assertEqual(inputs['__schema_version__'], '2.5')
 
     def test_schema_version_backward_compatible_logic(self):
         from desktop.app import PSVSizingApp
@@ -1058,7 +1101,75 @@ class TestV230Modules(unittest.TestCase):
         self.assertIsNotNone(tab.res_area)
         self.assertIsNotNone(tab.res_orifice)
         self.assertIsNotNone(tab.vendor_table_widget)
+        self.assertIsNotNone(tab.warning_banner)
+        self.assertFalse(tab.warning_banner.isVisible())
         self.assertEqual(tab.calc_btn.text(), "HESAPLA (CALCULATE)")
+
+    def test_base_tab_warning_banner_lifecycle(self):
+        from PyQt5.QtWidgets import QApplication
+        from desktop.tabs import LiquidReliefTab
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+
+        tab = LiquidReliefTab()
+        tab.show()
+        self.assertIsNotNone(tab.warning_banner)
+        self.assertTrue(tab.warning_banner.isHidden())
+
+        # Non-convergence should trigger visible warning banner
+        mock_non_conv_res = {
+            'Required_Area_sqin': 1.25,
+            'Required_Area_Final_sqin': 1.25,
+            'Selected_Orifice_Letter': 'K',
+            'Selected_Orifice_Area_sqin': 1.838,
+            'Orifice_Loading_Pct': 68.0,
+            'Reynolds_Number': 120.0,
+            'Kv': 0.85,
+            'Orifice_Iteration_Converged': False,
+        }
+        tab.on_calc_success(mock_non_conv_res)
+        self.assertTrue(tab.warning_banner.isVisible())
+        self.assertIn("yakinsamadi", tab.warning_banner.text().lower())
+
+        # Nominal convergence should hide the warning banner
+        mock_conv_res = {
+            'Required_Area_sqin': 1.25,
+            'Required_Area_Final_sqin': 1.25,
+            'Selected_Orifice_Letter': 'K',
+            'Selected_Orifice_Area_sqin': 1.838,
+            'Orifice_Loading_Pct': 68.0,
+            'Reynolds_Number': 4500.0,
+            'Kv': 1.0,
+            'Orifice_Iteration_Converged': True,
+        }
+        tab.on_calc_success(mock_conv_res)
+        self.assertFalse(tab.warning_banner.isVisible())
+
+    def test_export_results_includes_warning_when_present(self):
+        from PyQt5.QtWidgets import QApplication
+        from desktop.tabs import LiquidReliefTab
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+
+        tab = LiquidReliefTab()
+        tab.show()
+        mock_non_conv_res = {
+            'Required_Area_sqin': 1.25,
+            'Required_Area_Final_sqin': 1.25,
+            'Selected_Orifice_Letter': 'K',
+            'Selected_Orifice_Area_sqin': 1.838,
+            'Orifice_Loading_Pct': 68.0,
+            'Reynolds_Number': 120.0,
+            'Kv': 0.85,
+            'Orifice_Iteration_Converged': False,
+        }
+        tab.on_calc_success(mock_non_conv_res)
+        export_data = tab._get_export_results()
+        self.assertIn("Engineering Warning", export_data)
+        self.assertIn("yakinsamadi", export_data["Engineering Warning"].lower())
+
 
 
 class TestV231Improvements(unittest.TestCase):
@@ -1211,7 +1322,7 @@ class TestNewModules(unittest.TestCase):
     def test_gas_reaction_force_sanity(self):
         from core.reaction_force import calculate_gas_reaction_force
         res = calculate_gas_reaction_force(50000, 1.3, 660, 21, 14.7, 12.3)
-        self.assertGreater(res['Total_Reaction_Force_lbf'], 1000)
+        self.assertAlmostEqual(res['Total_Reaction_Force_lbf'], 575.83, delta=0.5)
         self.assertGreater(res['Momentum_Term_lbf'], 0)
 
     def test_gas_reaction_force_pressure_term(self):
@@ -1384,10 +1495,10 @@ class TestCalculationScenarios(unittest.TestCase):
 
     def test_s09_fire_unwetted_gas(self):
         a_req, fprime = calculate_fire_unwetted_area(200, 250, 600, 1100, 1.3)
-        # API 521 Eq (10): F' = (0.1406/Kd) * (Tw-T1)^1.25 / T1^0.6506
-        # F' = 5.31, Area = 67.2 in^2
-        self.assertAlmostEqual(fprime, 5.3116, places=3)
-        self.assertAlmostEqual(a_req, 67.19, places=2)
+        # API 521 Eq (9)/(10)/(11): F' = (0.1406/(C*Kd)) * (Tw-T1)^1.25 / T1^0.6506
+        # C(1.3) = 347.184, Kd = 0.975 -> F' = 0.01531, Area = 0.1936 in^2
+        self.assertAlmostEqual(fprime, 0.01531, places=4)
+        self.assertAlmostEqual(a_req, 0.1936, places=3)
 
     def test_s10_thermal_expansion(self):
         q = calculate_thermal_expansion_load(0.0008, 10000, 0.6, 0.5)
@@ -1405,9 +1516,9 @@ class TestCalculationScenarios(unittest.TestCase):
     def test_s12_reaction_force_and_noise(self):
         from core.reaction_force import calculate_gas_reaction_force
         from core.noise import calculate_noise_level
-        # API 520 Part II Eq (1): F = W/366 * sqrt(kT/((k-1)M)) + A*P
+        # API 520 Part II Eq (1): F = W/366 * sqrt(kT/((k+1)M)) + A*P
         F = calculate_gas_reaction_force(50000, 1.4, 660, 28, 14.7, 1.838)
-        self.assertAlmostEqual(F['Total_Reaction_Force_lbf'], 1240.8, delta=1.0)
+        self.assertAlmostEqual(F['Total_Reaction_Force_lbf'], 506.6, delta=1.0)
         self.assertLess(F['Pressure_Term_lbf'], 0.05)
         N = calculate_noise_level(50000, 1.4, 28, 660, 100)
         self.assertAlmostEqual(N['Sound_Pressure_Level_dB'], 99.1, places=1)
@@ -1640,6 +1751,1042 @@ class TestV240CatalogAndSecurity(unittest.TestCase):
         self.assertIn('Method', r['Result_Meta'])
 
 
+class TestThermoImprovements(unittest.TestCase):
+    """Golden/regression tests for the thermodynamic improvement batch
+    (pilot Kb, subcooled flashing, mixture auto-properties, piping)."""
+
+    def test_pilot_gas_kb_independent(self):
+        from core.valve_types import calculate_pilot_gas_area
+        res_crit = calculate_pilot_gas_area(10000, 500, 14.7, 600, 0.9, 28, 1.4)
+        res_sub = calculate_pilot_gas_area(10000, 200, 180, 600, 0.9, 28, 1.4)
+        self.assertEqual(res_crit['Kb'], 1.0)
+        self.assertEqual(res_sub['Kb'], 1.0)
+        # Explicit engineering override is still honored in critical flow.
+        res_ov = calculate_pilot_gas_area(10000, 500, 14.7, 600, 0.9, 28, 1.4, kb=0.9)
+        self.assertEqual(res_ov['Kb'], 0.9)
+        self.assertGreater(res_ov['Required_Area_sqin'], res_crit['Required_Area_sqin'])
+
+    def test_pilot_engine_kb_basis_mentions_f2(self):
+        from core.engine import ReliefCase, size_relief_case
+        r = size_relief_case(ReliefCase(
+            service='gas', w_lb_h=10000, p1_psia=200, p2_psia=180,
+            t_rankine=600, z=0.9, mw=28, k=1.4, valve_type='pilot',
+        ))
+        self.assertIn('F2', r['Result_Meta']['Kb_Basis'])
+
+    def test_f2_k_near_one_limit_golden(self):
+        from core.gas_relief import calculate_f2_coefficient
+        # Limit F2^2 -> -r^2 ln r / (1 - r); r = 0.5 gives 0.5887.
+        self.assertAlmostEqual(calculate_f2_coefficient(1.0005, 0.5), 0.5887, places=3)
+
+    def test_napier_kn_ksh_golden(self):
+        from core.advanced_sizing import calculate_napier_steam_area
+        res = calculate_napier_steam_area(w_lb_h=60000, p1_psia=2500, p2_psia=14.7,
+                                          t_rankine=None)
+        self.assertAlmostEqual(res['Kn'], 1.0727, places=3)
+        self.assertEqual(res['Ksh'], 1.0)
+        self.assertIn('Ksh_Basis', res)
+
+    def test_subcooled_usc_matches_metric(self):
+        from core.advanced_sizing import (
+            area_relief_2phase_subcooled, calculate_subcooled_flashing_area_usc,
+        )
+        usc = calculate_subcooled_flashing_area_usc(
+            q_gpm=100, p1_psia=200, p2_psia=20, ps_psia=100,
+            rho1_lb_ft3=60.0, rho9_lb_ft3=55.0)
+        metric = area_relief_2phase_subcooled(
+            q_l_min=100 * 3.785412, p1_bara=200 * 0.0689476,
+            p2_bara=20 * 0.0689476, ps_bara=100 * 0.0689476,
+            rho1_kg_m3=60.0 * 16.01846, rho9_kg_m3=55.0 * 16.01846)
+        self.assertAlmostEqual(usc['Required_Area_sqin'],
+                               metric['Required_Area_sqin'], places=6)
+        self.assertIn('Inputs_USC', usc)
+
+    def test_subcooled_engine_and_api(self):
+        from core.engine import ReliefCase, size_relief_case
+        r = size_relief_case(ReliefCase(
+            service='two_phase_subcooled', q_gpm=100, p1_psia=200, p2_psia=20,
+            ps_psia=100, rho1_lb_ft3=60.0, rho9_lb_ft3=55.0))
+        self.assertIn('Annex C.2.3', r['Result_Meta']['Method'])
+        self.assertIn('Result_Meta', r)
+        from fastapi.testclient import TestClient
+        from api.main import app
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post('/api/v1/two-phase-subcooled', json={
+            'q_gpm': 100, 'p1_psia': 200, 'p2_psia': 20, 'ps_psia': 100,
+            'rho1_lb_ft3': 60.0, 'rho9_lb_ft3': 55.0})
+        self.assertEqual(resp.status_code, 200)
+        self.assertAlmostEqual(resp.json()['Required_Area_sqin'],
+                               r['Required_Area_sqin'], places=6)
+
+    def test_composition_auto_properties(self):
+        from core.thermo_props import COOLPROP_AVAILABLE
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from core.engine import ReliefCase, size_relief_case
+        r = size_relief_case(ReliefCase(
+            service='gas', w_lb_h=9633, p1_psia=15.4, p2_psia=1.2,
+            t_rankine=554, composition={'Methane': 0.8, 'Ethane': 0.2}))
+        self.assertIn('Z_MW_k_Basis', r['Result_Meta'])
+        self.assertIn('mixture', r['Result_Meta']['Z_MW_k_Basis'])
+
+    def test_composition_without_coolprop_raises(self):
+        from unittest.mock import patch
+        from core.engine import ReliefCase, size_relief_case
+        with patch('core.engine.COOLPROP_AVAILABLE', False):
+            with self.assertRaises(ValueError):
+                size_relief_case(ReliefCase(
+                    service='gas', w_lb_h=9633, p1_psia=15.4, p2_psia=1.2,
+                    t_rankine=554, composition={'Methane': 1.0}))
+
+    def test_composition_manual_override_wins(self):
+        from core.thermo_props import COOLPROP_AVAILABLE
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from core.engine import ReliefCase, size_relief_case
+        r = size_relief_case(ReliefCase(
+            service='gas', w_lb_h=9633, p1_psia=15.4, p2_psia=1.2,
+            t_rankine=554, z=0.85, mw=21.0, k=1.3,
+            composition={'Methane': 0.8, 'Ethane': 0.2}))
+        self.assertIn('manual override', r['Result_Meta']['Z_MW_k_Basis'])
+
+    def test_piping_validation_rejects(self):
+        from core.piping import calculate_inlet_pressure_drop
+        from core.validation import ValidationError
+        with self.assertRaises(ValidationError):
+            calculate_inlet_pressure_drop(
+                flow_gpm=60, fluid_density_lb_ft3=62.4, viscosity_cp=1.0,
+                pipe_id_in=0, pipe_length_ft=10)
+        with self.assertRaises(ValidationError):
+            calculate_inlet_pressure_drop(
+                flow_gpm=60, fluid_density_lb_ft3=62.4, viscosity_cp=1.0,
+                pipe_id_in=2.0, pipe_length_ft=10, fittings_90deg=-1)
+
+    def test_engine_piping_assessment_pass(self):
+        from core.engine import ReliefCase, size_relief_case
+        r = size_relief_case(ReliefCase(
+            service='liquid', q_gpm=60, p1_psia=52.8, p2_psia=14.7,
+            g=1.0, mu_cp=1.0, set_pressure_psig=40.0,
+            pipe_id_in=2.0, pipe_length_ft=10.0,
+            piping_density_lb_ft3=62.4, piping_viscosity_cp=1.0))
+        self.assertIn('Piping_Assessment', r['Result_Meta'])
+        self.assertEqual(r['Result_Meta']['Piping_Assessment']['inlet_rule'], 'pass')
+
+    def test_engine_piping_assessment_fail(self):
+        from core.engine import ReliefCase, size_relief_case
+        r = size_relief_case(ReliefCase(
+            service='liquid', q_gpm=60, p1_psia=300, p2_psia=14.7,
+            g=1.0, mu_cp=1.0, set_pressure_psig=100.0,
+            pipe_id_in=1.0, pipe_length_ft=10000.0,
+            piping_density_lb_ft3=62.4, piping_viscosity_cp=1.0))
+        self.assertEqual(r['Verification_Status'], 'review-required')
+        self.assertTrue(any('Inlet piping' in w for w in r['Result_Meta']['Warnings']))
+
+    def test_kw_negative_rejected(self):
+        from core.liquid_relief import calculate_kw_liquid
+        from core.validation import ValidationError
+        with self.assertRaises(ValidationError):
+            calculate_kw_liquid(-5.0, "balanced_bellows")
+
+    def test_omega_negative_rejected_zero_allowed(self):
+        from core.two_phase import calculate_omega_flashing
+        self.assertEqual(calculate_omega_flashing(v0=0.1, v9=0.1), 0.0)
+        with self.assertRaises(ValueError):
+            calculate_omega_flashing(v0=0.1, v9=0.05)
+
+    def test_noise_disclaimer_present(self):
+        from core.noise import calculate_noise_level
+        res = calculate_noise_level(50000, 1.3, 21, 660, 100)
+        self.assertIn('Disclaimer', res)
+
+    def test_subcooled_flashing_pressure_and_density_validation(self):
+        from core.advanced_sizing import calculate_subcooled_flashing_area_usc
+        from core.models import TwoPhaseSubcooledInput
+        # ps >= p1 rejected
+        with self.assertRaises(ValueError):
+            calculate_subcooled_flashing_area_usc(
+                q_gpm=100, p1_psia=100, p2_psia=20, ps_psia=150,
+                rho1_lb_ft3=60.0, rho9_lb_ft3=55.0)
+        with self.assertRaises(ValueError):
+            TwoPhaseSubcooledInput(
+                q_gpm=100, p1_psia=100, p2_psia=20, ps_psia=150,
+                rho1_lb_ft3=60.0, rho9_lb_ft3=55.0)
+        # rho9 > rho1 rejected
+        with self.assertRaises(ValueError):
+            calculate_subcooled_flashing_area_usc(
+                q_gpm=100, p1_psia=200, p2_psia=20, ps_psia=100,
+                rho1_lb_ft3=50.0, rho9_lb_ft3=55.0)
+        with self.assertRaises(ValueError):
+            TwoPhaseSubcooledInput(
+                q_gpm=100, p1_psia=200, p2_psia=20, ps_psia=100,
+                rho1_lb_ft3=50.0, rho9_lb_ft3=55.0)
+
+    def test_outlet_rule_respects_valve_type(self):
+        from core.piping import check_outlet_rule
+        passes_conv, _ = check_outlet_rule(20.0, 100.0, valve_type="conventional")
+        self.assertFalse(passes_conv)
+        passes_bb, _ = check_outlet_rule(20.0, 100.0, valve_type="balanced_bellows")
+        self.assertTrue(passes_bb)
+        passes_bb40, _ = check_outlet_rule(40.0, 100.0, valve_type="balanced_bellows")
+        self.assertFalse(passes_bb40)
+        passes_pilot, _ = check_outlet_rule(40.0, 100.0, valve_type="pilot")
+        self.assertTrue(passes_pilot)
+
+    def test_mixture_explicit_z_override_honored(self):
+        from core.thermo_props import COOLPROP_AVAILABLE
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from core.engine import ReliefCase, size_relief_case
+        r = size_relief_case(ReliefCase(
+            service='gas', w_lb_h=9633, p1_psia=15.4, p2_psia=1.2,
+            t_rankine=554, z=1.0, composition={'Methane': 0.8, 'Ethane': 0.2}))
+        self.assertIn('Z=1.0 manual override', r['Result_Meta']['Z_MW_k_Basis'])
+
+
+class TestCalculationCorrectnessAndConvergence(unittest.TestCase):
+    """TDD tests for SPEC-CALC-001 (CR-ITEM-3.1 and CR-ITEM-3.3)."""
+
+    def test_pilot_gas_subcritical_formula_ignores_kb(self):
+        """Per API 520 Part I Eq 16, subcritical gas relief excludes Kb."""
+        from core.valve_types import calculate_pilot_gas_area
+        # P2=80, P1=100 -> P2/P1 = 0.80 > 0.528 -> SUBCRITICAL
+        res_no_kb = calculate_pilot_gas_area(
+            w_lb_h=10000, p1_psia=100, p2_psia=80, t_rankine=520,
+            z=0.95, mw=28.96, k=1.4, kb=1.0
+        )
+        res_with_kb = calculate_pilot_gas_area(
+            w_lb_h=10000, p1_psia=100, p2_psia=80, t_rankine=520,
+            z=0.95, mw=28.96, k=1.4, kb=0.85
+        )
+        self.assertEqual(res_no_kb['Flow_Type'], 'SUBCRITICAL')
+        self.assertEqual(res_with_kb['Flow_Type'], 'SUBCRITICAL')
+        # Subcritical area must be identical regardless of kb input per Eq 16
+        self.assertAlmostEqual(
+            res_no_kb['Required_Area_sqin'],
+            res_with_kb['Required_Area_sqin'],
+            places=6,
+            msg="Subcritical pilot gas sizing must not divide by Kb per API 520 Eq 16"
+        )
+
+    def test_liquid_orifice_convergence_flag_nominal(self):
+        """Standard liquid calculation must report Orifice_Iteration_Converged = True."""
+        from core.liquid_relief import calculate_liquid_relief_area
+        from core.valve_types import calculate_pilot_liquid_area
+
+        res_liq = calculate_liquid_relief_area(
+            q_gpm=100, p1_psia=150, p2_psia=15, g=1.0, mu_cp=1.0
+        )
+        self.assertIn('Orifice_Iteration_Converged', res_liq)
+        self.assertTrue(res_liq['Orifice_Iteration_Converged'])
+
+        res_pilot = calculate_pilot_liquid_area(
+            q_gpm=100, p1_psia=150, p2_psia=15, g=1.0, mu_cp=1.0
+        )
+        self.assertIn('Orifice_Iteration_Converged', res_pilot)
+        self.assertTrue(res_pilot['Orifice_Iteration_Converged'])
+
+    def test_liquid_orifice_non_convergence_warning_in_engine(self):
+        """When orifice iteration does not converge, engine must emit a warning."""
+        from core.engine import ReliefCase, size_relief_case
+        with patch('core.liquid_relief.calculate_reynolds') as mock_re:
+            # Alternate reynolds number so select_orifice oscillates
+            mock_re.side_effect = [100, 50000] * 10
+            case = ReliefCase(
+                service='liquid', q_gpm=100, p1_psia=150, p2_psia=15,
+                g=1.0, mu_cp=50.0
+            )
+            # Patching inside liquid relief loop to simulate oscillation
+            with patch('core.liquid_relief.select_orifice') as mock_select:
+                mock_select.side_effect = [('D', 0.110), ('E', 0.196)] * 15
+                res = size_relief_case(case)
+                self.assertFalse(res.get('Orifice_Iteration_Converged', True))
+                self.assertEqual(res.get('Verification_Status'), 'review-required')
+                warnings_str = " ".join(res.get('Result_Meta', {}).get('Warnings', []))
+                self.assertIn('converge', warnings_str.lower())
+
+
+class TestPhase0CriticalFixes(unittest.TestCase):
+    """Regression tests for Phase 0 (P0.1 - P0.6) fixes."""
+
+    def test_fire_unwetted_depends_on_k_and_enforces_floor(self):
+        a_14, f_14 = calculate_fire_unwetted_area(200, 250, 600, 1100, 1.4)
+        a_11, f_11 = calculate_fire_unwetted_area(200, 250, 600, 1100, 1.1)
+        self.assertNotAlmostEqual(f_14, f_11, places=5)
+        self.assertGreater(f_11, f_14)
+
+        a_floor, f_floor = calculate_fire_unwetted_area(200, 250, 1050, 1100, 1.4)
+        self.assertEqual(f_floor, 0.01)
+        self.assertAlmostEqual(a_floor, 0.01 * 200 / math.sqrt(250), places=5)
+
+    def test_fire_wetted_low_and_zero_env_factors(self):
+        from core.fire_scenarios import ENV_FACTORS
+        for name in (
+            "Insulated vessel (k <= 1 Btu/h/ft2/F)",
+            "Insulated vessel (k <= 0.5 Btu/h/ft2/F)",
+            "Underground storage",
+        ):
+            w, q = calculate_fire_wetted_load(100.0, ENV_FACTORS[name], 100.0)
+            self.assertGreaterEqual(w, 0.0)
+            self.assertGreaterEqual(q, 0.0)
+
+    def test_napier_steam_subcritical_and_bounds(self):
+        from core.advanced_sizing import calculate_napier_steam_area
+        from core.validation import ValidationError
+        from core.engine import ReliefCase, size_relief_case
+
+        res_sub = calculate_napier_steam_area(w_lb_h=10000, p1_psia=100.0, p2_psia=80.0, t_rankine=800.0)
+        self.assertEqual(res_sub['Flow_Type'], 'SUBCRITICAL')
+        self.assertTrue(res_sub['Subcritical_Method_Used'])
+        self.assertGreater(res_sub['Required_Area_sqin'], 10000 / (51.5 * 100.0 * 0.975))
+
+        eng_res = size_relief_case(ReliefCase(
+            service='steam', w_lb_h=10000, p1_psia=100.0, p2_psia=80.0, t_rankine=800.0,
+        ))
+        self.assertEqual(eng_res['Verification_Status'], 'review-required')
+        self.assertIn('subcritical', " ".join(eng_res['Result_Meta']['Warnings']).lower())
+
+        with self.assertRaises(ValidationError):
+            calculate_napier_steam_area(w_lb_h=10000, p1_psia=3300.0, p2_psia=14.7)
+        with self.assertRaises(ValidationError):
+            calculate_napier_steam_area(w_lb_h=10000, p1_psia=100.0, p2_psia=120.0)
+
+    def test_subcooled_flashing_smooth_at_ws_half(self):
+        from core.advanced_sizing import area_relief_2phase_subcooled
+        # rho1 / rho9 = 1 + 0.5/9 -> ws = 0.5 exactly
+        rho1 = 1000.0
+        rho9 = rho1 / (1.0 + 0.5 / 9.0)
+        res = area_relief_2phase_subcooled(
+            q_l_min=100.0, p1_bara=20.0, p2_bara=1.0, ps_bara=15.0,
+            rho1_kg_m3=rho1, rho9_kg_m3=rho9,
+        )
+        self.assertTrue(math.isfinite(res['Required_Area_mm2']))
+        self.assertAlmostEqual(res['Critical_Pressure_bara'], 10.0, places=3)
+
+    def test_coolprop_failure_does_not_fallback_to_air(self):
+        with self.assertRaises(ValueError):
+            calculate_mixture_properties({"NonExistentFluidXYZ": 1.0}, 560.0, 100.0)
+        with self.assertRaises(ValueError):
+            calculate_mixture_properties({"Methane": -0.2, "Ethane": 1.2}, 560.0, 100.0)
+
+    def test_pilot_liquid_kc_and_bp_over_50_warnings(self):
+        from core.valve_types import calculate_pilot_liquid_area
+        from core.engine import ReliefCase, size_relief_case
+
+        r1 = calculate_pilot_liquid_area(100, 150, 15, 1.0, 1.0, kc=1.0)
+        r09 = calculate_pilot_liquid_area(100, 150, 15, 1.0, 1.0, kc=0.9)
+        self.assertAlmostEqual(r09['Required_Area_sqin'], r1['Required_Area_sqin'] / 0.9, places=6)
+
+        eng_pilot = size_relief_case(ReliefCase(
+            service='liquid', valve_type='pilot', q_gpm=100, p1_psia=150, p2_psia=15,
+            g=1.0, mu_cp=1.0, kc=0.9,
+        ))
+        self.assertAlmostEqual(eng_pilot['Required_Area_sqin'], r09['Required_Area_sqin'], places=6)
+
+        eng_bb = size_relief_case(ReliefCase(
+            service='gas', valve_type='balanced_bellows', w_lb_h=10000,
+            p1_psia=124.7, p2_psia=74.7, set_pressure_psig=100.0,
+            overpressure_pct=10.0, t_rankine=600.0, mw=28.0, k=1.4,
+        ))
+        self.assertEqual(eng_bb['Verification_Status'], 'review-required')
+        self.assertIn('50%', " ".join(eng_bb['Result_Meta']['Warnings']))
+
+    def test_auth_policy_and_legacy_hash_upgrade(self):
+        import desktop.auth as auth
+        auth.init_auth()
+        with self.assertRaises(ValueError):
+            auth.change_password("user", "short")
+        with self.assertRaises(ValueError):
+            auth.change_password("user", "123456")
+        with self.assertRaises(ValueError):
+            auth.change_password("nobody", "validpass123")
+
+        # Legacy $sha256$ hash upgrades automatically on successful login
+        legacy_salt = "abc123"
+        legacy_digest = hashlib.sha256((legacy_salt + "legacyPass99").encode("utf-8")).hexdigest()
+        data = auth._read_auth_data()
+        data["user_hash"] = f"$sha256${legacy_salt}${legacy_digest}"
+        auth._write_auth_data(data)
+        self.assertTrue(auth.check_login("user", "legacyPass99"))
+        upgraded = auth._read_auth_data()["user_hash"]
+        self.assertFalse(upgraded.startswith("$sha256$"))
+
+        if os.name != "nt":
+            mode = os.stat(auth.AUTH_FILE).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+
+    def test_update_download_worker_security_fail_closed(self):
+        from desktop.workers import UpdateDownloadWorker
+
+        for url, digest in (
+            ("https://github.com/org/repo/releases/download/v1/app.zip", None),
+            ("http://github.com/org/repo/releases/download/v1/app.zip", "sha256:abc"),
+            ("https://evil.example.com/app.zip", "sha256:abc"),
+        ):
+            worker = UpdateDownloadWorker(url, digest)
+            errors = []
+            worker.error.connect(errors.append)
+            worker.run()
+            self.assertGreater(len(errors), 0, f"Expected rejection for {url} / {digest}")
+
+
+class TestPhase1AndStorage(unittest.TestCase):
+    """Tests for Phase 1 core hardening, vendor catalog upgrade, and SQLite storage."""
+
+    def test_units_offset_conversions_and_all_exports(self):
+        import core.units as u
+        self.assertAlmostEqual(u.convert(0.0, "degC", "degF"), 32.0, places=5)
+        self.assertAlmostEqual(u.convert(100.0, "degC", "degF"), 212.0, places=5)
+        self.assertAlmostEqual(u.convert(0.0, "barg", "psia"), 14.6959, places=4)
+        for name in u.__all__:
+            self.assertTrue(hasattr(u, name), f"core.units.__all__ exports missing symbol: {name}")
+
+    def test_kb_kc_validation_and_two_phase_eta_c_clamp(self):
+        from core.validation import ValidationError
+        from core.two_phase import calculate_critical_pressure_ratio, calculate_two_phase_area
+
+        with self.assertRaises(ValidationError):
+            calculate_gas_relief_area(10000, 500, 14.7, 600, 0.9, 28, 1.4, kb=0.0)
+        with self.assertRaises(ValidationError):
+            calculate_gas_relief_area(10000, 500, 14.7, 600, 0.9, 28, 1.4, kc=0.0)
+        with self.assertRaises(ValidationError):
+            calculate_two_phase_area(10000, 200, 50, 0.5, 5.0, kb=-0.2)
+
+        eta_huge = calculate_critical_pressure_ratio(20000.0)
+        self.assertLess(eta_huge, 1.0)
+
+        res_big = calculate_gas_relief_area(5_000_000, 100, 14.7, 600, 1.0, 28, 1.4)
+        self.assertEqual(res_big["Selected_Orifice_Letter"], "Multiple Valves Required")
+        self.assertIsNone(res_big["Orifice_Loading_Pct"])
+
+    def test_piping_mach_limit_entrance_loss_and_zero_set(self):
+        from core.piping import calculate_inlet_pressure_drop, check_mach_limit, evaluate_inlet_rule
+        ok, _, _ = check_mach_limit(0.6, limit=0.5)
+        self.assertFalse(ok)
+
+        rule = evaluate_inlet_rule(1.0, 0.0)
+        self.assertFalse(rule["passes"])
+        self.assertEqual(rule["status"], "invalid_set_pressure")
+
+        dp0 = calculate_inlet_pressure_drop(100, 50.0, 1.0, 2.0, 10.0, entrance_k=0.0)
+        dp_ent = calculate_inlet_pressure_drop(100, 50.0, 1.0, 2.0, 10.0, entrance_k=0.5)
+        self.assertGreater(dp_ent["delta_p_psi"], dp0["delta_p_psi"])
+
+    def test_vendor_catalog_classification_filtering_and_sorting(self):
+        from core.vendor_catalog import _design_categories, get_vendor_valves
+
+        cats = _design_categories("Balanced Spring")
+        self.assertIn("balanced_bellows", cats)
+        self.assertNotIn("conventional", cats)
+
+        sourced_only = get_vendor_valves("G", include_screening=False)
+        self.assertTrue(all(v["verification_status"] == "sourced" for v in sourced_only))
+
+        all_d = get_vendor_valves("D")
+        statuses = [v["verification_status"] for v in all_d]
+        if "sourced" in statuses and "screening" in statuses:
+            self.assertLess(statuses.index("sourced"), statuses.index("screening"))
+
+        filtered_area = get_vendor_valves("G", required_area_mm2=324.0)
+        for v in filtered_area:
+            self.assertTrue(v.get("capacity_verified"))
+
+    def test_sqlite_project_database_crud_revisions_and_json_roundtrip(self):
+        from core.storage import ProjectDatabase
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "test_projects.db")
+            db = ProjectDatabase(db_file)
+
+            pid = db.create_project("Refinery Unit 4", description="FCCU relief review", engineer="E. Yilmaz")
+            self.assertEqual(len(db.list_projects()), 1)
+            self.assertTrue(db.update_project(pid, engineer="A. Kaya"))
+            self.assertEqual(db.get_project(pid)["engineer"], "A. Kaya")
+
+            tid = db.create_psv_tag(pid, "PSV-101A", equipment_id="V-101", service_type="gas")
+            self.assertEqual(len(db.list_psv_tags(pid)), 1)
+
+            c1 = db.save_sizing_case(tid, "gas", "conventional", {"w_lb_h": 10000}, {"Required_Area_sqin": 0.45})
+            c2 = db.save_sizing_case(
+                tid, "gas", "balanced_bellows",
+                {"w_lb_h": 12000}, {"Required_Area_sqin": 0.55},
+                selected_vendor={"manufacturer": "Flow Safe", "model_code": "F84/F85--G"},
+                verification_status="review-required",
+            )
+            self.assertNotEqual(c1, c2)
+            cases = db.list_sizing_cases(tid)
+            self.assertEqual([c["revision"] for c in cases], [2, 1])
+            latest = db.get_latest_case(tid)
+            self.assertEqual(latest["revision"], 2)
+            self.assertEqual(latest["selected_vendor"]["manufacturer"], "Flow Safe")
+
+            vid = db.add_custom_valve("ACME Valves", "AC-100-G", "G", "Conventional", 325.0, certified_kd_gas=0.95)
+            self.assertEqual(len(db.list_custom_valves("G")), 1)
+            self.assertTrue(db.delete_custom_valve(vid))
+
+            export_path = os.path.join(tmpdir, "unit4.psvproj.json")
+            db.export_project_json(pid, export_path)
+            self.assertTrue(os.path.exists(export_path))
+
+            pid2 = db.import_project_json(export_path)
+            self.assertNotEqual(pid, pid2)
+            tags2 = db.list_psv_tags(pid2)
+            self.assertEqual(len(tags2), 1)
+            self.assertEqual(len(db.list_sizing_cases(tags2[0]["id"])), 2)
+
+            self.assertTrue(db.delete_project(pid))
+            self.assertEqual(len(db.list_psv_tags(pid)), 0)
+
+
+class TestPhase2And3Integration(unittest.TestCase):
+    """Integration tests for Phase 2.2-2.3 and Phase 3 (Report XSS/PDF, Graph, API CRUD/CORS)."""
+
+    def test_report_xss_escaping_and_pdf_export(self):
+        from PyQt5.QtWidgets import QApplication
+        from desktop import report_generator
+
+        _app = QApplication.instance() or QApplication([])
+        payload = "<script>alert('xss')</script>"
+        html_out = report_generator.build_report_html(
+            f"Gas {payload}", {"Fluid": payload}, {"Orifice": "G <img onerror=alert(1)>"}
+        )
+        self.assertNotIn("<script>", html_out)
+        self.assertIn("&lt;script&gt;", html_out)
+        self.assertNotIn("<img ", html_out)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pdf_path = os.path.join(tmpdir, "report.pdf")
+            report_generator.export_report_pdf("Gas Relief", {"W": "10000 lb/h"}, {"Orifice": "G"}, pdf_path)
+            self.assertTrue(os.path.exists(pdf_path))
+            self.assertGreater(os.path.getsize(pdf_path), 100)
+            with open(pdf_path, "rb") as pf:
+                self.assertEqual(pf.read(5), b"%PDF-")
+
+            with patch.object(report_generator.QDesktopServices, "openUrl") as mock_open:
+                html_path = report_generator.generate_and_open_report(
+                    "Gas", {"Tag": payload}, {"Area": "1.0"},
+                    output_path=os.path.join(tmpdir, "out.html"),
+                )
+                mock_open.assert_called_once()
+                with open(html_path, "r", encoding="utf-8") as hf:
+                    content = hf.read()
+                self.assertNotIn("<script>", content)
+                self.assertIn("&lt;script&gt;", content)
+
+    def test_graph_worker_fire_wetted_and_thermal_no_crash(self):
+        from desktop.workers import GraphCalcWorker
+
+        fire_inputs = {
+            "a_wetted": 100.0,
+            "f_factor": 1.0,
+            "h_vap": 150.0,
+            "adequate_drainage": False,
+            "p1_psia": 100.0,
+            "p2_psia": 14.7,
+            "t_rankine": 600.0,
+            "z": 0.95,
+            "mw": 28.0,
+            "k": 1.3,
+            "valve_type": "conventional",
+            "num_valves": 1,
+        }
+        worker = GraphCalcWorker("4. Fire (Wetted)", fire_inputs)
+        results = []
+        errors = []
+        worker.finished.connect(lambda p, a, b: results.append((p, a, b)))
+        worker.error.connect(errors.append)
+        worker.run()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(results[0][0]), 40)
+        self.assertEqual(len(results[0][1]), 40)
+
+    def test_desktop_extract_restore_checkbox_and_clears_stale(self):
+        from PyQt5.QtWidgets import QApplication
+        from desktop.app import PSVSizingApp
+
+        _app = QApplication.instance() or QApplication([])
+        with patch.object(PSVSizingApp, "check_update", return_value=None):
+            win = PSVSizingApp(role="user")
+        win.tab_liquid.kc_check.setChecked(True)
+        win.tab_liquid.last_res = {"Selected_Orifice_Letter": "G"}
+        win.tab_liquid.res_area.setText("0.500")
+
+        extracted, _ = win.extract_tab_data(win.tab_liquid)
+        self.assertTrue(extracted.get("kc_check"))
+
+        win.tab_liquid.kc_check.setChecked(False)
+        win.restore_tab_data(win.tab_liquid, extracted)
+        self.assertTrue(win.tab_liquid.kc_check.isChecked())
+        self.assertIsNone(win.tab_liquid.last_res)
+        self.assertEqual(win.tab_liquid.res_area.text(), "-")
+        win.close()
+
+    def test_api_all_endpoints_cors_and_sqlite_crud(self):
+        from fastapi.testclient import TestClient
+        import api.main as api_main
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "api_test.db")
+            old_db_env = os.environ.get("PSV_DB_FILE")
+            os.environ["PSV_DB_FILE"] = db_path
+            try:
+                client = TestClient(api_main.app)
+
+                self.assertEqual(client.get("/").status_code, 200)
+                self.assertEqual(client.get("/health").status_code, 200)
+                self.assertEqual(client.get("/api/v1/env-factors").status_code, 200)
+                self.assertEqual(client.get("/api/v1/kb-curve").status_code, 200)
+                self.assertAlmostEqual(
+                    client.post("/api/v1/convert", json={"value": 0, "from_unit": "degC", "to_unit": "degF"}).json()["result"],
+                    32.0,
+                    places=5,
+                )
+                self.assertEqual(
+                    client.post("/api/v1/fire-wetted", json={
+                        "a_wetted_sqft": 100, "f_factor": 1.0, "heat_of_vap_btu_lb": 150,
+                        "p1_psia": 100, "p2_psia": 14.7, "t_rankine": 600, "mw": 28, "k": 1.3,
+                        "valve_type": "pilot",
+                    }).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.post("/api/v1/fire-unwetted", json={
+                        "a_exposed_sqft": 200, "p1_psia": 250, "t_gas_rankine": 600,
+                        "t_wall_rankine": 1100, "k": 1.3,
+                    }).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.post("/api/v1/two-phase", json={
+                        "w_lb_h": 10000, "p0_psia": 200, "p_back_psia": 50,
+                        "v0_ft3_lb": 0.5, "v9_ft3_lb": 1.2,
+                    }).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.post("/api/v1/piping-check", json={
+                        "flow_gpm": 100, "fluid_density_lb_ft3": 50, "viscosity_cp": 1.0,
+                        "pipe_id_in": 2.0, "pipe_length_ft": 10.0, "set_pressure_psig": 100.0,
+                        "valve_type": "balanced_bellows",
+                    }).status_code,
+                    200,
+                )
+
+                # SQLite Project & Custom Valve CRUD
+                proj = client.post("/api/v1/projects", json={"name": "Unit 1", "engineer": "Test"}).json()
+                pid = proj["id"]
+                tag = client.post(f"/api/v1/projects/{pid}/tags", json={"tag_number": "PSV-10"}).json()
+                tid = tag["id"]
+                c = client.post(f"/api/v1/tags/{tid}/cases", json={"service": "gas", "inputs": {"w": 1000}}).json()
+                self.assertIn("id", c)
+                self.assertEqual(len(client.get(f"/api/v1/tags/{tid}/cases").json()["cases"]), 1)
+
+                cv = client.post("/api/v1/custom-valves", json={
+                    "manufacturer": "Test", "model_code": "M1",
+                    "api526_equivalent": "G", "design_type": "Conventional",
+                    "effective_area_mm2": 325.0,
+                }).json()
+                self.assertEqual(len(client.get("/api/v1/custom-valves").json()["valves"]), 1)
+                self.assertEqual(client.delete(f"/api/v1/custom-valves/{cv['id']}").status_code, 200)
+                self.assertEqual(client.delete(f"/api/v1/projects/{pid}").status_code, 200)
+
+                # CORS preflight OPTIONS bypasses API key check
+                with patch.object(api_main, "_api_key", "secret-test-key"):
+                    opt_resp = client.options(
+                        "/api/v1/size",
+                        headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"},
+                    )
+                    self.assertNotEqual(opt_resp.status_code, 401)
+                    unauth = client.get("/api/v1/projects")
+                    self.assertEqual(unauth.status_code, 401)
+                    auth_ok = client.get("/api/v1/projects", headers={"X-API-Key": "secret-test-key"})
+                    self.assertEqual(auth_ok.status_code, 200)
+            finally:
+                if old_db_env is None:
+                    os.environ.pop("PSV_DB_FILE", None)
+                else:
+                    os.environ["PSV_DB_FILE"] = old_db_env
+
+
+class TestPhase4And5Features(unittest.TestCase):
+    """Tests for Phase 4 (3D geometry/viewer/export) & Phase 5 (self-test & quality gate)."""
+
+    def test_geometry_3d_mesh_stl_obj_and_json(self):
+        from core.geometry_3d import build_psv_3d_mesh, export_obj, export_stl, mesh_to_json
+
+        for letter in ("D", "G", "T"):
+            for vtype in ("conventional", "balanced_bellows", "pilot"):
+                mesh = build_psv_3d_mesh(letter, valve_type=vtype, cutaway=(letter == "G"))
+                self.assertEqual(mesh["orifice_letter"], letter)
+                self.assertGreater(mesh["triangle_count"], 100)
+                payload = mesh_to_json(mesh)
+                json.dumps(payload)
+
+        mesh_g = build_psv_3d_mesh("G", valve_type="pilot", cutaway=False)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            stl_path = os.path.join(tmpdir, "valve.stl")
+            obj_path = os.path.join(tmpdir, "valve.obj")
+            export_stl(mesh_g, stl_path)
+            export_obj(mesh_g, obj_path)
+            expected_stl_size = 84 + 50 * mesh_g["triangle_count"]
+            self.assertEqual(os.path.getsize(stl_path), expected_stl_size)
+            with open(obj_path, "r", encoding="utf-8") as f:
+                obj_txt = f.read()
+            self.assertIn("v ", obj_txt)
+            self.assertIn("f ", obj_txt)
+
+    def test_desktop_3d_viewer_and_self_test_windows(self):
+        from PyQt5.QtWidgets import QApplication
+        from desktop.viewer_3d import PSVViewer3DWindow
+        from desktop.self_test_window import SelfTestWindow
+
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            vwin = PSVViewer3DWindow(None, orifice_letter="G", valve_type="balanced_bellows")
+            vwin.cutaway_check.setChecked(True)
+            png_path = vwin.save_png(os.path.join(tmpdir, "v.png"))
+            stl_path = vwin.save_stl(os.path.join(tmpdir, "v.stl"))
+            obj_path = vwin.save_obj(os.path.join(tmpdir, "v.obj"))
+            self.assertTrue(os.path.exists(png_path))
+            self.assertTrue(os.path.exists(stl_path))
+            self.assertTrue(os.path.exists(obj_path))
+            vwin.close()
+
+        st_win = SelfTestWindow(None)
+        self.assertTrue(st_win.report_data["all_passed"])
+        self.assertEqual(st_win.table.rowCount(), 14)
+        st_win.close()
+
+    def test_self_test_benchmark_and_api_endpoints(self):
+        from fastapi.testclient import TestClient
+        from core.self_test import run_benchmark_suite
+        import api.main as api_main
+
+        report = run_benchmark_suite()
+        self.assertEqual(report["total"], 14)
+        self.assertEqual(report["failed"], 0)
+        self.assertTrue(report["all_passed"])
+
+        client = TestClient(api_main.app)
+        self.assertEqual(client.get("/api/v1/geometry/3d/G?format=json").status_code, 200)
+        stl_resp = client.get("/api/v1/geometry/3d/G?format=stl&cutaway=true")
+        self.assertEqual(stl_resp.status_code, 200)
+        self.assertGreater(len(stl_resp.content), 84)
+        obj_resp = client.get("/api/v1/geometry/3d/G?format=obj&valve_type=pilot")
+        self.assertEqual(obj_resp.status_code, 200)
+        self.assertIn("o pilot_dome", obj_resp.text)
+
+        st_resp = client.get("/api/v1/self-test")
+        self.assertEqual(st_resp.status_code, 200)
+        self.assertTrue(st_resp.json()["all_passed"])
+
+
+class TestPhase6ThermoAndEOS(unittest.TestCase):
+    """Tests for EOS selection (HEOS/PR/SRK), isentropic n, Annex B Direct Integration, Two-Phase flash, and Fanno piping."""
+
+    def test_eos_backends_pr_fallback_ideal_cp0_and_divergence_warning(self):
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from core.thermo_props import calculate_mixture_properties_detailed, calculate_ideal_mixture_properties
+        from core.engine import ReliefCase, size_relief_case
+
+        for eos in ("HEOS", "PR", "SRK"):
+            props = calculate_mixture_properties_detailed(
+                {"Methane": 0.8, "Ethane": 0.2}, 560.0, 100.0, eos=eos
+            )
+            self.assertEqual(props["eos_used"], eos)
+            self.assertGreater(props["n_isentropic"], 1.0)
+
+        # HEOS binary-pair missing -> falls back to PR cubic EOS
+        pr_fb = calculate_mixture_properties_detailed(
+            {"Methane": 0.95, "Ethane": 0.02, "CycloPropane": 0.03}, 560.0, 100.0, eos="HEOS"
+        )
+        self.assertEqual(pr_fb["eos_used"], "PR")
+
+        # Ideal mixture with liquid component at 1 atm uses Cp0molar (vapor k ~ 1.33, not liquid k ~ 1.0)
+        _, _, k_ideal = calculate_ideal_mixture_properties({"Methane": 0.9, "Water": 0.1}, 300.0, 5e6)
+        self.assertGreater(k_ideal, 1.2)
+
+        # High-pressure Methane (1000 psia, 100 F) triggers Cp/Cv vs n_isentropic divergence warning
+        res = size_relief_case(ReliefCase(
+            service="gas", w_lb_h=20000.0, p1_psia=1000.0, p2_psia=14.7,
+            t_rankine=559.67, composition={"Methane": 1.0},
+        ))
+        self.assertEqual(res["Verification_Status"], "review-required")
+        warn_text = " ".join(res["Result_Meta"]["Warnings"]).lower()
+        self.assertIn("annex b", warn_text)
+
+    def test_annex_b_direct_integration_and_api(self):
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from fastapi.testclient import TestClient
+        import api.main as api_main
+        from core.direct_integration import calculate_direct_integration_area
+
+        # Low-pressure ideal-like Methane matches API 520 ideal-gas area within ~3%
+        di_low = calculate_direct_integration_area("Methane", 10000.0, 100.0, 14.7, 560.0)
+        gas_low = calculate_gas_relief_area(10000.0, 100.0, 14.7, 560.0, 0.99, 16.04, 1.31)
+        rel_diff = abs(di_low["Required_Area_sqin"] - gas_low["Required_Area_sqin"]) / gas_low["Required_Area_sqin"]
+        self.assertLess(rel_diff, 0.03)
+
+        # Supercritical CO2 at 1500 psia
+        di_sc = calculate_direct_integration_area("CO2", 50000.0, 1500.0, 14.7, 560.0)
+        self.assertEqual(di_sc["Flow_Type"], "CRITICAL")
+        self.assertGreater(di_sc["Required_Area_sqin"], 0.1)
+
+        client = TestClient(api_main.app)
+        resp = client.post("/api/v1/direct-integration", json={
+            "fluid": {"Methane": 0.9, "Ethane": 0.1},
+            "w_lb_h": 25000.0, "p1_psia": 1200.0, "p2_psia": 14.7, "t1_rankine": 560.0, "eos": "PR",
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["EOS_Used"], "PR")
+
+    def test_two_phase_flash_omega_and_api(self):
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from fastapi.testclient import TestClient
+        import api.main as api_main
+        from core.two_phase import calculate_two_phase_flash_omega
+
+        flash = calculate_two_phase_flash_omega("Propane", p0_psia=200.0, quality_0=0.0)
+        self.assertGreater(flash["v9_ft3_lb"], flash["v0_ft3_lb"])
+        self.assertGreater(flash["omega"], 1.0)
+
+        client = TestClient(api_main.app)
+        resp = client.post("/api/v1/two-phase-flash", json={
+            "fluid": "Water", "p0_psia": 150.0, "quality_0": 0.0,
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertGreater(resp.json()["omega"], 1.0)
+
+    def test_compressible_fanno_piping_and_noise_z(self):
+        from core.piping import calculate_compressible_pipe_drop, calculate_sonic_velocity
+        from core.noise import calculate_noise_level
+
+        a1 = calculate_sonic_velocity(1.4, 28.0, 600.0, z=1.0)
+        az = calculate_sonic_velocity(1.4, 28.0, 600.0, z=0.81)
+        self.assertAlmostEqual(az / a1, 0.9, places=5)
+
+        sub = calculate_compressible_pipe_drop(
+            w_lb_h=5000.0, p_in_psia=100.0, t_rankine=600.0, mw=28.0, k=1.4,
+            pipe_id_in=4.0, pipe_length_ft=15.0,
+        )
+        self.assertFalse(sub["choked"])
+        self.assertGreater(sub["delta_p_psi"], 0.0)
+        self.assertGreater(sub["mach_out"], sub["mach_in"])
+
+        choked = calculate_compressible_pipe_drop(
+            w_lb_h=12000.0, p_in_psia=100.0, t_rankine=600.0, mw=28.0, k=1.4,
+            pipe_id_in=2.0, pipe_length_ft=150.0,
+        )
+        self.assertTrue(choked["choked"])
+        self.assertEqual(choked["mach_out"], 1.0)
+        self.assertGreater(choked["delta_p_psi"], 0.0)
+
+        from core.validation import ValidationError
+        with self.assertRaises(ValidationError):
+            calculate_compressible_pipe_drop(
+                w_lb_h=40000.0, p_in_psia=50.0, t_rankine=600.0, mw=28.0, k=1.4,
+                pipe_id_in=2.0, pipe_length_ft=200.0,
+            )
+
+        with self.assertRaises(ValueError):
+            calculate_noise_level(10000.0, 1.4, 28.0, 600.0, 100.0, acoustic_efficiency=0.0)
+
+
+class TestPhase7AuditRemediations(unittest.TestCase):
+    """Regression suite for Paket A, B, and C audit remediations."""
+
+    def test_direct_integration_mixture_dome_dedup_and_vacuum(self):
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from core.direct_integration import calculate_direct_integration_area
+
+        # Two-phase dome entry for mixture must converge cleanly (not ~0.027 sq.in)
+        mix_res = calculate_direct_integration_area(
+            {"Methane": 0.7, "Propane": 0.3}, 50000.0, 500.0, 14.7, 540.0
+        )
+        self.assertEqual(mix_res["Flow_Type"], "CRITICAL")
+        self.assertGreater(mix_res["Required_Area_sqin"], 1.0)
+
+        # Deduplicated pure-fluid dict must match pure string exactly
+        pure_res = calculate_direct_integration_area("Water", 10000.0, 200.0, 14.7, 800.0)
+        dup_res = calculate_direct_integration_area(
+            {"Water": 0.5, "Water (Steam)": 0.5, "Methane": 0.0}, 10000.0, 200.0, 14.7, 800.0
+        )
+        self.assertAlmostEqual(dup_res["Required_Area_sqin"], pure_res["Required_Area_sqin"], places=6)
+
+        # Vacuum case p1_psia = 0.01 (68.95 Pa) -> p2_psia = 0.005 works cleanly
+        vac_res = calculate_direct_integration_area("Nitrogen", 10.0, 0.01, 0.005, 520.0)
+        self.assertGreater(vac_res["Required_Area_sqin"], 0.0)
+
+    def test_two_phase_flash_mixture_and_validation(self):
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from core.two_phase import calculate_two_phase_flash_omega
+        from core.validation import ValidationError
+
+        mix_t = calculate_two_phase_flash_omega({"Propane": 0.5, "n-Butane": 0.5}, p0_psia=200.0, t0_rankine=600.0)
+        self.assertGreater(mix_t["omega"], 1.0)
+        mix_q = calculate_two_phase_flash_omega({"Propane": 0.5, "n-Butane": 0.5}, p0_psia=200.0, quality_0=0.0)
+        self.assertGreater(mix_q["omega"], 1.0)
+
+        with self.assertRaises((ValidationError, ValueError)):
+            calculate_two_phase_flash_omega({"Propane": 0.0}, p0_psia=200.0, quality_0=0.0)
+        with self.assertRaises((ValidationError, ValueError)):
+            calculate_two_phase_flash_omega({"Propane": float("nan")}, p0_psia=200.0, quality_0=0.0)
+
+    def test_thermo_props_validation_rejects_nan_and_nonpositive(self):
+        if not COOLPROP_AVAILABLE:
+            self.skipTest("CoolProp not available")
+        from core.thermo_props import calculate_mixture_properties_detailed
+
+        with self.assertRaises(ValueError):
+            calculate_mixture_properties_detailed({"Methane": float("nan")}, 560.0, 100.0)
+        with self.assertRaises(ValueError):
+            calculate_mixture_properties_detailed({"Methane": 1.0}, -10.0, 100.0)
+
+    def test_vendor_catalog_liquid_kd_service_separation(self):
+        from core.vendor_catalog import get_vendor_valves
+
+        all_g = get_vendor_valves("G", valve_type="conventional")
+        self.assertGreater(len(all_g), 0)
+        max_actual = max(float(v.get("actual_area_mm2") or v.get("effective_area_mm2") or 0) for v in all_g)
+        # Pick required area with prelim_kd=0.65 where certified_kd_gas (~0.975) would pass
+        # at effective_area = 0.85 * max_actual, whereas liquid Kd (~0.65-0.72) must filter stricter.
+        req_area = 0.90 * max_actual
+        gas_fit = get_vendor_valves("G", valve_type="conventional", required_area_mm2=req_area, prelim_kd=0.65, service="gas")
+        liq_fit = get_vendor_valves("G", valve_type="conventional", required_area_mm2=req_area, prelim_kd=0.65, service="liquid")
+        self.assertGreaterEqual(len(gas_fit), len(liq_fit))
+
+    def test_storage_concurrency_duplicates_and_import_validation(self):
+        import concurrent.futures
+        from core.storage import ProjectDatabase
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "test_remed.db")
+            db = ProjectDatabase(db_path=db_path)
+            pid = db.create_project("ConcurrencyTest")
+            tid = db.create_psv_tag(pid, "PSV-900")
+
+            with self.assertRaises(ValueError):
+                db.create_psv_tag(pid, "PSV-900")
+
+            def _save(idx):
+                return db.save_sizing_case(tid, "gas", "conventional", {"i": idx}, {"area": idx})
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                ids = list(pool.map(_save, range(10)))
+            self.assertEqual(len(ids), 10)
+            revs = sorted(c["revision"] for c in db.list_sizing_cases(tid))
+            self.assertEqual(revs, list(range(1, 11)))
+
+            bad_json = os.path.join(tmpdir, "bad.psvproj.json")
+            with open(bad_json, "w", encoding="utf-8") as f:
+                json.dump({"project": {"name": "Bad"}, "psv_tags": ["not-a-dict"]}, f)
+            with self.assertRaises(ValueError):
+                db.import_project_json(bad_json)
+
+    def test_engine_balanced_bellows_warnings_and_3d_segments_guard(self):
+        from core.engine import ReliefCase, size_relief_case
+        from core.geometry_3d import build_psv_3d_mesh
+
+        steam_res = size_relief_case(ReliefCase(
+            service="steam", valve_type="balanced_bellows",
+            w_lb_h=20000.0, p1_psia=200.0, p2_psia=30.0,
+        ))
+        self.assertIn("unconservative", " ".join(steam_res["Result_Meta"]["Warnings"]).lower())
+
+        tp_res = size_relief_case(ReliefCase(
+            service="two_phase", valve_type="balanced_bellows",
+            w_lb_h=20000.0, p1_psia=200.0, p2_psia=30.0, v0_ft3_lb=0.05, omega=8.0,
+        ))
+        self.assertIn("unconservative", " ".join(tp_res["Result_Meta"]["Warnings"]).lower())
+
+        with self.assertRaises(ValueError):
+            build_psv_3d_mesh("G", segments=2)
+
+    def test_api_security_dynamic_key_and_piping_endpoint(self):
+        from fastapi.testclient import TestClient
+        import api.main as api_main
+
+        client = TestClient(api_main.app)
+        # Invalid valve_type blocked with 422 (prevents Content-Disposition injection)
+        bad_3d = client.get('/api/v1/geometry/3d/G?format=stl&valve_type=bad%22%0d%0aX-Injected:%201')
+        self.assertEqual(bad_3d.status_code, 422)
+
+        # Compressible piping endpoint
+        ok_pipe = client.post("/api/v1/piping/compressible", json={
+            "w_lb_h": 10000.0, "p_in_psia": 200.0, "t_rankine": 560.0,
+            "mw": 28.97, "k": 1.4, "pipe_id_in": 4.0, "pipe_length_ft": 25.0,
+            "set_pressure_psig": 185.0,
+        })
+        self.assertEqual(ok_pipe.status_code, 200)
+        self.assertIn("inlet_rule", ok_pipe.json())
+
+        choked_pipe = client.post("/api/v1/piping/compressible", json={
+            "w_lb_h": 40000.0, "p_in_psia": 50.0, "t_rankine": 600.0,
+            "mw": 28.0, "k": 1.4, "pipe_id_in": 2.0, "pipe_length_ft": 200.0,
+        })
+        self.assertEqual(choked_pipe.status_code, 422)
+
+        # Dynamic PSV_API_KEY check
+        old_key = os.environ.get("PSV_API_KEY")
+        os.environ["PSV_API_KEY"] = "secret-remed-key"
+        try:
+            self.assertEqual(client.get("/api/v1/orifices").status_code, 401)
+            self.assertEqual(
+                client.get("/api/v1/orifices", headers={"X-API-Key": "secret-remed-key"}).status_code,
+                200,
+            )
+            self.assertEqual(client.get("/health").status_code, 200)
+        finally:
+            if old_key is None:
+                os.environ.pop("PSV_API_KEY", None)
+            else:
+                os.environ["PSV_API_KEY"] = old_key
+
+    def test_desktop_sup_bp_psig_fanno_and_db_dialogs(self):
+        from PyQt5.QtWidgets import QApplication
+        from desktop.tabs import GasReliefTab
+        from desktop.piping_window import FannoPipingDialog
+        from desktop.db_window import ProjectDbDialog
+        from core.storage import ProjectDatabase
+
+        _app = QApplication.instance() or QApplication([])
+        gas_tab = GasReliefTab()
+        gas_tab.sup_bp_input.setText("5.0")
+        gas_tab.sup_bp_unit.setCurrentText("psig")
+        gas_tab.p2_input.setText("25.0")
+        gas_tab.p2_unit.setCurrentText("psia")
+        gas_tab.eos_combo.setCurrentText("PR")
+        gas_tab.run_calculation()
+        if getattr(gas_tab, "worker", None) is not None:
+            gas_tab.worker.wait(5000)
+        self.assertIsNotNone(gas_tab.last_inputs)
+        self.assertAlmostEqual(gas_tab.last_inputs["superimposed_backpressure_psia"], 19.6959, places=3)
+        self.assertEqual(gas_tab.last_inputs["eos"], "PR")
+
+        fanno_dlg = FannoPipingDialog(None)
+        fanno_dlg.run_calculation()
+        self.assertIn("psi", fanno_dlg.res_dp.text())
+        fanno_dlg.close()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "dlg.db")
+            db = ProjectDatabase(db_path=db_path)
+            pid = db.create_project("DlgProj")
+            tid = db.create_psv_tag(pid, "PSV-10")
+            db.save_sizing_case(tid, "gas", "conventional", {"a": 1}, {"Required_Area_sqin": 1.25, "Selected_Orifice_Letter": "J"})
+            db_dlg = ProjectDbDialog(None, db_path=db_path)
+            self.assertEqual(db_dlg.proj_combo.count(), 1)
+            self.assertEqual(db_dlg.tag_combo.count(), 1)
+            self.assertEqual(db_dlg.table.rowCount(), 1)
+            db_dlg.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 

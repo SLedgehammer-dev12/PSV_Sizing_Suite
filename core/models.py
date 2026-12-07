@@ -42,7 +42,7 @@ class GasReliefInput(BaseModel):
     mw: float = Field(gt=0, description="Molecular weight")
     k: float = Field(ge=K_MIN, le=K_MAX, description="Specific heat ratio (Cp/Cv)")
     kd: float = Field(default=0.975, ge=KD_MIN, le=KD_MAX, description="Discharge coefficient")
-    kb: Optional[float] = Field(None, description="Back pressure correction (auto if None)")
+    kb: Optional[float] = Field(None, ge=KW_MIN, le=KW_MAX, description="Back pressure correction (auto if None)")
     kc: float = Field(default=1.0, ge=0.1, le=1.0, description="Combination correction factor")
     num_valves: int = Field(default=1, ge=1, le=100, description="Number of parallel valves")
     valve_type: Literal["conventional", "balanced_bellows", "pilot"] = Field(default="conventional")
@@ -95,6 +95,8 @@ class FireWettedInput(BaseModel):
     mw: float = Field(gt=0, description="Molecular weight")
     k: float = Field(ge=K_MIN, le=K_MAX, description="Specific heat ratio")
     adequate_drainage: bool = Field(default=False, description="Prompt firefighting and adequate drainage per API 521 4.4.13.2.4.2")
+    valve_type: Literal["conventional", "balanced_bellows", "pilot"] = Field(default="conventional", description="Valve type")
+    kb: Optional[float] = Field(default=None, ge=KW_MIN, le=KW_MAX, description="Back pressure correction factor")
 
     @model_validator(mode="after")
     def _check_relations(self):
@@ -149,7 +151,7 @@ class PipingInletInput(BaseModel):
     fittings_45deg: int = Field(default=0, ge=0, description="Number of 45° elbows")
     gate_valves: int = Field(default=0, ge=0, description="Number of gate valves")
     roughness_in: float = Field(default=0.00015, ge=0, description="Pipe roughness (inches)")
-    valve_type: Literal["conventional", "pilot"] = Field(default="conventional")
+    valve_type: Literal["conventional", "balanced_bellows", "pilot"] = Field(default="conventional")
     remote_sensing: bool = Field(default=False, description="Remote sensing line for pilot valve")
 
     @model_validator(mode="after")
@@ -163,6 +165,30 @@ class ConvertInput(BaseModel):
     value: float
     from_unit: str
     to_unit: str
+
+
+class TwoPhaseSubcooledInput(BaseModel):
+    q_gpm: float = Field(gt=0, description="Relieving volume flow rate (US gpm)")
+    p1_psia: float = Field(gt=0, description="Upstream relieving pressure (psia)")
+    p2_psia: float = Field(ge=0, description="Downstream backpressure (psia)")
+    ps_psia: float = Field(gt=0, description="Saturation (bubble) pressure at relieving temperature (psia)")
+    rho1_lb_ft3: float = Field(gt=0, description="Liquid density at relieving conditions (lb/ft3)")
+    rho9_lb_ft3: float = Field(gt=0, description="Overall density at 90% of Ps (lb/ft3)")
+    kd: float = Field(default=0.65, ge=KD_MIN, le=KD_MAX, description="Discharge coefficient (0.65 subcooled)")
+    kb: Optional[float] = Field(None, ge=KW_MIN, le=KW_MAX, description="Back pressure correction (1.0 if None)")
+    kc: float = Field(default=1.0, ge=0.1, le=1.0, description="Combination correction factor")
+    num_valves: int = Field(default=1, ge=1, le=100)
+    valve_type: Literal["conventional", "balanced_bellows", "pilot"] = Field(default="conventional")
+
+    @model_validator(mode="after")
+    def _check_relations(self):
+        if self.p2_psia >= self.p1_psia:
+            raise ValueError("p2_psia must be less than p1_psia")
+        if self.ps_psia >= self.p1_psia:
+            raise ValueError("ps_psia must be strictly less than p1_psia for subcooled service.")
+        if self.rho9_lb_ft3 > self.rho1_lb_ft3:
+            raise ValueError("rho9_lb_ft3 must be <= rho1_lb_ft3 (flashing cannot increase density).")
+        return self
 
 
 # =============================================================================
@@ -234,7 +260,7 @@ class HealthOutput(BaseModel):
 __all__ = [
     "LiquidReliefInput", "GasReliefInput", "TwoPhaseInput",
     "FireWettedInput", "FireUnwettedInput", "ThermalExpansionInput",
-    "PipingInletInput", "ConvertInput",
+    "PipingInletInput", "ConvertInput", "TwoPhaseSubcooledInput",
     "ReliefOutput", "LiquidReliefOutput", "GasReliefOutput",
     "TwoPhaseOutput", "FireWettedOutput", "PipingOutput", "HealthOutput",
 ]

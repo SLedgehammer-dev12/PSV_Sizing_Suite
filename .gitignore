@@ -6,6 +6,14 @@ dist/
 /*.spec
 releases/
 auth.json
+auth.json.corrupt-*
+auth.json.lock
+.env
+.env.*
+*.pem
+*.key
+*.db
+*.sqlite
 
 # Build outputs
 *.exe

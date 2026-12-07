@@ -5,7 +5,11 @@ import re
 import platform
 import subprocess
 import shutil
+import shlex
+import tempfile
+import zipfile
 import time
+import urllib.parse
 import webbrowser
 import traceback
 import logging
@@ -13,9 +17,11 @@ import logging
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QTabWidget, QAction,
-                             QFileDialog, QMessageBox, QLineEdit, QComboBox, QLabel,
+                             QFileDialog, QMessageBox, QLineEdit, QComboBox, QCheckBox, QLabel,
                              QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
-                             QDialogButtonBox, QInputDialog, QProgressBar, QPushButton)
+                             QDialogButtonBox, QInputDialog, QProgressBar, QPushButton,
+                             QShortcut)
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtCore import Qt
 
 from desktop.tabs import LiquidReliefTab, GasReliefTab, TwoPhaseReliefTab
@@ -23,12 +29,21 @@ from desktop.tabs_extra import FireWettedTab, FireUnwettedTab, ThermalExpansionT
 from desktop.report_generator import generate_and_open_report
 from desktop.auth import check_login, change_password, must_change_password, set_password_changed, get_lockout_remaining
 from desktop.workers import UpdateCheckWorker, UpdateDownloadWorker
+from desktop.theme import APP_STYLESHEET, TAB_STANDARD_REFS
 from core import __version_tag__
+from core.storage import ProjectDatabase
 
 APP_VERSION = __version_tag__
-SCHEMA_VERSION = '2.3'
+SCHEMA_VERSION = '2.5'
 GITHUB_RELEASES_URL = "https://api.github.com/repos/SLedgehammer-dev12/PSV_Sizing_Suite/releases/latest"
 GITHUB_RELEASES_PAGE = "https://github.com/SLedgehammer-dev12/PSV_Sizing_Suite/releases/latest"
+
+
+def _safe_open_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return bool(webbrowser.open(str(url).strip()))
+    return False
 
 
 def parse_version(version_str):
@@ -71,12 +86,16 @@ class PSVSizingApp(QMainWindow):
         super().__init__()
         self.role = role
         self.setWindowTitle(f"PSV Sizing Suite - Advanced Engineering {APP_VERSION} ({self.role.upper()})")
-        self.setMinimumSize(950, 700)
+        self.setMinimumSize(1080, 780)
+        self.setStyleSheet(APP_STYLESHEET)
         self.init_ui()
         self.create_menus()
+        self._init_status_and_shortcuts()
 
     def init_ui(self):
         self.tabs = QTabWidget()
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.ElideNone)
         
         self.tab_liquid = LiquidReliefTab()
         self.tab_gas = GasReliefTab()
@@ -91,12 +110,35 @@ class PSVSizingApp(QMainWindow):
         self.tabs.addTab(self.tab_fire_wetted, "4. Fire (Wetted)")
         self.tabs.addTab(self.tab_fire_unwetted, "5. Fire (Unwetted)")
         self.tabs.addTab(self.tab_thermal, "6. Thermal Expansion")
-        
-        self.tabs.setStyleSheet("""
-            QTabBar::tab { height: 35px; width: 150px; font-weight: bold; }
-        """)
+        self.tabs.currentChanged.connect(self._update_status_bar)
 
         self.setCentralWidget(self.tabs)
+
+    def _init_status_and_shortcuts(self):
+        self.status_std_label = QLabel("")
+        self.status_shortcut_label = QLabel("Ctrl+Enter: Hesapla | Ctrl+S: Kaydet | Ctrl+U: Birim | Ctrl+1..6")
+        self.status_shortcut_label.setStyleSheet("color: #64748B; padding-right: 8px;")
+        sb = self.statusBar()
+        sb.addWidget(self.status_std_label, 1)
+        sb.addPermanentWidget(self.status_shortcut_label)
+        self._update_status_bar(self.tabs.currentIndex())
+
+        for seq in ("Ctrl+Return", "Ctrl+Enter"):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.activated.connect(self._run_active_tab)
+        for idx in range(6):
+            sc_tab = QShortcut(QKeySequence(f"Ctrl+{idx + 1}"), self)
+            sc_tab.activated.connect(lambda i=idx: self.tabs.setCurrentIndex(i))
+
+    def _run_active_tab(self):
+        widget = self.tabs.currentWidget()
+        if hasattr(widget, "run_calculation") and getattr(widget, "calc_btn", None) is not None:
+            if widget.calc_btn.isEnabled():
+                widget.run_calculation()
+
+    def _update_status_bar(self, index: int):
+        ref = TAB_STANDARD_REFS.get(index, "API 520 / API 521")
+        self.status_std_label.setText(f"  Standart: {ref}   |   Rol: {self.role.upper()}")
 
     def create_menus(self):
         menubar = self.menuBar()
@@ -109,27 +151,60 @@ class PSVSizingApp(QMainWindow):
         save_action.triggered.connect(self.save_state)
         file_menu.addAction(save_action)
 
-        load_action = QAction("Yükle (Load Inputs)", self)
+        load_action = QAction("Yukle (Load Inputs)", self)
         load_action.setShortcut("Ctrl+O")
         load_action.triggered.connect(self.load_state)
         file_menu.addAction(load_action)
 
+        file_menu.addSeparator()
+        db_save_action = QAction("Veritabanina Kaydet (Save to SQLite DB)", self)
+        db_save_action.triggered.connect(self.save_to_db)
+        file_menu.addAction(db_save_action)
+
+        db_load_action = QAction("Veritabanindan Yukle (Load from SQLite DB)", self)
+        db_load_action.triggered.connect(self.load_from_db)
+        file_menu.addAction(db_load_action)
+
+        db_browser_action = QAction("Proje Veritabani Tarayicisi (SQLite)", self)
+        db_browser_action.triggered.connect(self.show_db_browser)
+        file_menu.addAction(db_browser_action)
+
         # RAPOR (REPORT) MENU
         report_menu = menubar.addMenu("Rapor (Report)")
         
-        gen_report_action = QAction("HTML Raporu Oluştur (Generate Report)", self)
+        gen_report_action = QAction("HTML Raporu Olustur (Generate Report)", self)
         gen_report_action.setShortcut("Ctrl+R")
         gen_report_action.triggered.connect(self.generate_report)
         report_menu.addAction(gen_report_action)
 
-        # GRAFİK (GRAPHS) MENU
+        # GRAFIK (GRAPHS) MENU
         graph_menu = menubar.addMenu("Grafik (Graphs)")
         
-        plot_action = QAction("Eğri ve Performans Grafiği (Show Graph)", self)
+        plot_action = QAction("Egri ve Performans Grafigi (Show Graph)", self)
         plot_action.triggered.connect(self.show_graph)
         graph_menu.addAction(plot_action)
 
-        # GÜNCELLEME (UPDATE) MENU
+        view3d_action = QAction("3D Vana Goruntuleyici (3D View)", self)
+        view3d_action.triggered.connect(self.show_3d_view)
+        graph_menu.addAction(view3d_action)
+
+        # ARACLAR (TOOLS) MENU
+        tools_menu = menubar.addMenu("Araclar (Tools)")
+
+        self_test_action = QAction("Otomatik Dogrulama (API 520/521 Self-Test)", self)
+        self_test_action.triggered.connect(self.show_self_test)
+        tools_menu.addAction(self_test_action)
+
+        fanno_action = QAction("Fanno Boru Basinc Dusumu (API 520 Part II)", self)
+        fanno_action.triggered.connect(self.show_fanno_piping)
+        tools_menu.addAction(fanno_action)
+
+        unit_conv_action = QAction("Hizli Birim Donusturucu (Unit Converter)", self)
+        unit_conv_action.setShortcut("Ctrl+U")
+        unit_conv_action.triggered.connect(self.show_unit_converter)
+        tools_menu.addAction(unit_conv_action)
+
+        # GUNCELLEME (UPDATE) MENU
         update_menu = menubar.addMenu("Guncelleme (Update)")
         
         check_update_action = QAction("Guncellemeleri Kontrol Et (Check for Updates)", self)
@@ -144,8 +219,8 @@ class PSVSizingApp(QMainWindow):
         help_menu.addAction(about_action)
 
         if self.role == "admin":
-            admin_menu = menubar.addMenu("Yönetici (Admin)")
-            change_pw_action = QAction("Kullanıcı Şifresini Değiştir", self)
+            admin_menu = menubar.addMenu("Yonetici (Admin)")
+            change_pw_action = QAction("Kullanici Sifresini Degistir", self)
             change_pw_action.triggered.connect(self.change_user_pw)
             admin_menu.addAction(change_pw_action)
 
@@ -157,11 +232,11 @@ class PSVSizingApp(QMainWindow):
         results = {}
 
         SKIP_ATTRS = {
-            'calc_btn', 'pdf_btn', 'graph_btn', 'progress', 'btn_layout',
+            'calc_btn', 'pdf_btn', 'graph_btn', 'view3d_btn', 'progress', 'btn_layout',
             'main_layout', 'vendor_table_widget', 'tab_name',
             'calc_button_text', 'calc_button_color', 'last_inputs',
-            'last_res', 'worker', 'plot_win', 'coolprop_fluids',
-            'comp_table', 'frac_type_combo', 'btn_add_fluid', 'btn_remove_fluid',
+            'last_res', 'worker', 'plot_win', 'view3d_win', 'coolprop_fluids',
+            'comp_table', 'btn_add_fluid', 'btn_remove_fluid',
             'res_area_unit',
         }
 
@@ -172,6 +247,8 @@ class PSVSizingApp(QMainWindow):
                 inputs[attr_name] = obj.text()
             elif isinstance(obj, QComboBox):
                 inputs[attr_name] = obj.currentText()
+            elif isinstance(obj, QCheckBox):
+                inputs[attr_name] = obj.isChecked()
             elif isinstance(obj, QLabel) and attr_name.startswith("res_"):
                 results[attr_name] = obj.text()
 
@@ -190,17 +267,34 @@ class PSVSizingApp(QMainWindow):
         return inputs, results
 
     def restore_tab_data(self, tab_widget, data):
-        """Helper to restore data to a tab's widgets."""
+        """Helper to restore data to a tab's widgets and clear stale results."""
+        if not isinstance(data, dict):
+            return
+        if hasattr(tab_widget, 'last_res'):
+            tab_widget.last_res = None
+        if hasattr(tab_widget, 'last_inputs'):
+            tab_widget.last_inputs = None
+        if hasattr(tab_widget, 'clear_warning'):
+            tab_widget.clear_warning()
+        for res_attr in ('res_area', 'res_orifice', 'res_loading', 'res_flow_type', 'res_note'):
+            lbl = getattr(tab_widget, res_attr, None)
+            if isinstance(lbl, QLabel):
+                lbl.setText("" if res_attr == 'res_note' else "-")
+        if hasattr(tab_widget, 'vendor_table_widget') and tab_widget.vendor_table_widget is not None:
+            tab_widget.vendor_table_widget.update_valves("-")
+
         for attr_name, val in data.items():
             if attr_name == '__comp_table__' and hasattr(tab_widget, 'comp_table'):
-                # Clear existing
+                if not isinstance(val, list):
+                    continue
                 tab_widget.comp_table.setRowCount(0)
-                # Repopulate
                 for row_data in val:
+                    if not isinstance(row_data, dict):
+                        continue
                     tab_widget.add_fluid_row()
                     row = tab_widget.comp_table.rowCount() - 1
-                    tab_widget.comp_table.cellWidget(row, 0).setCurrentText(row_data['fluid'])
-                    tab_widget.comp_table.cellWidget(row, 1).setText(row_data['fraction'])
+                    tab_widget.comp_table.cellWidget(row, 0).setCurrentText(str(row_data.get('fluid', '')))
+                    tab_widget.comp_table.cellWidget(row, 1).setText(str(row_data.get('fraction', '')))
                 if hasattr(tab_widget, 'update_property_inputs_state'):
                     tab_widget.update_property_inputs_state()
             elif hasattr(tab_widget, attr_name):
@@ -209,6 +303,8 @@ class PSVSizingApp(QMainWindow):
                     obj.setText(str(val))
                 elif isinstance(obj, QComboBox):
                     obj.setCurrentText(str(val))
+                elif isinstance(obj, QCheckBox):
+                    obj.setChecked(bool(val))
 
     def save_state(self):
         try:
@@ -227,29 +323,49 @@ class PSVSizingApp(QMainWindow):
             options = QFileDialog.Options()
             file_path, _ = QFileDialog.getSaveFileName(self, "Projeyi Kaydet", "", "JSON Files (*.json);;All Files (*)", options=options)
             if file_path:
-                with open(file_path, 'w', encoding='utf-8') as f:
-                    json.dump(all_tabs_data, f, indent=4)
-                QMessageBox.information(self, "Başarılı", "Tüm girdi değerleri başarıyla kaydedildi!")
+                target_dir = os.path.dirname(os.path.abspath(file_path)) or "."
+                os.makedirs(target_dir, exist_ok=True)
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode='w', dir=target_dir, prefix='.psv_save_', suffix='.tmp',
+                        delete=False, encoding='utf-8'
+                    ) as f:
+                        tmp_path = f.name
+                        json.dump(all_tabs_data, f, indent=4)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_path, file_path)
+                except Exception:
+                    if tmp_path and os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
+                    raise
+                QMessageBox.information(self, "Basarili", "Tum girdi degerleri basariyla kaydedildi!")
         except Exception:
             logging.error("save_state failed:\n%s", traceback.format_exc())
-            QMessageBox.critical(self, "Hata", "Proje kaydedilirken bir hata oluştu. Dosyanın yazılabileceği bir konum seçtiğinizden emin olun.")
+            QMessageBox.critical(self, "Hata", "Proje kaydedilirken bir hata olustu. Dosyanin yazilabilecegi bir konum sectiginizden emin olun.")
 
     def load_state(self):
         options = QFileDialog.Options()
-        file_path, _ = QFileDialog.getOpenFileName(self, "Projeyi Yükle", "", "JSON Files (*.json);;All Files (*)", options=options)
+        file_path, _ = QFileDialog.getOpenFileName(self, "Projeyi Yukle", "", "JSON Files (*.json);;All Files (*)", options=options)
         if file_path:
             try:
                 with open(file_path, 'r', encoding='utf-8') as f:
                     data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("Proje dosyasi gecerli bir JSON nesnesi icermiyor.")
 
                 schema_ver = data.get('__schema_version__', '1.0')
                 try:
                     schema_num = float(schema_ver)
-                except ValueError:
+                except (ValueError, TypeError):
                     schema_num = 1.0
                 if schema_num < 2.0:
                     reply = QMessageBox.question(self, "Uyumluluk",
-                        f"Bu dosya v{schema_ver} formatında. Yüklenebilir ancak bazı alanlar eksik olabilir. Devam etmek istiyor musunuz?",
+                        f"Bu dosya v{schema_ver} formatinda. Yuklenebilir ancak bazi alanlar eksik olabilir. Devam etmek istiyor musunuz?",
                         QMessageBox.Yes | QMessageBox.No)
                     if reply == QMessageBox.No:
                         return
@@ -258,14 +374,21 @@ class PSVSizingApp(QMainWindow):
                 tab_widgets = [self.tab_liquid, self.tab_gas, self.tab_twophase,
                                self.tab_fire_wetted, self.tab_fire_unwetted, self.tab_thermal]
 
-                if 'tabs' in data:
+                restored_any = False
+                if isinstance(data.get('tabs'), dict):
                     for name, widget in zip(tab_names, tab_widgets):
                         if name in data['tabs']:
                             self.restore_tab_data(widget, data['tabs'][name])
+                            restored_any = True
                 else:
                     for name, widget in zip(tab_names, tab_widgets):
                         if name in data:
                             self.restore_tab_data(widget, data[name])
+                            restored_any = True
+
+                if not restored_any:
+                    # Legacy single-tab flat JSON fallback
+                    self.restore_tab_data(self.tabs.currentWidget(), data)
 
                 current_tab_name = data.get('__current_tab__', data.get('__tab_name__'))
                 if current_tab_name:
@@ -274,29 +397,125 @@ class PSVSizingApp(QMainWindow):
                             self.tabs.setCurrentIndex(i)
                             break
 
-                QMessageBox.information(self, "Başarılı", "Tüm girdi değerleri yüklendi!")
+                QMessageBox.information(self, "Basarili", "Tum girdi degerleri yuklendi!")
             except Exception as e:
-                QMessageBox.critical(self, "Hata", f"Dosya okunamadı: {e}")
+                QMessageBox.critical(self, "Hata", f"Dosya okunamadi: {e}")
+
+    def save_to_db(self):
+        try:
+            current_tab = self.tabs.currentWidget()
+            tab_name = self.tabs.tabText(self.tabs.currentIndex())
+            proj_name, ok = QInputDialog.getText(self, "SQLite Kayit", "Proje Adi:", text="Default Project")
+            if not ok or not proj_name.strip():
+                return
+            tag_num, ok = QInputDialog.getText(self, "SQLite Kayit", "PSV Tag Numarasi:", text="PSV-101")
+            if not ok or not tag_num.strip():
+                return
+
+            db = ProjectDatabase()
+            existing_projects = [p for p in db.list_projects() if p["name"] == proj_name.strip()]
+            proj_id = existing_projects[0]["id"] if existing_projects else db.create_project(proj_name.strip(), engineer=self.role)
+            existing_tags = [t for t in db.list_psv_tags(proj_id) if t["tag_number"] == tag_num.strip()]
+            if "Gas" in tab_name:
+                service_guess = "gas"
+            elif "Liquid" in tab_name:
+                service_guess = "liquid"
+            elif "Two-Phase" in tab_name:
+                service_guess = "two_phase"
+            elif "Wetted" in tab_name:
+                service_guess = "fire_wetted"
+            elif "Unwetted" in tab_name:
+                service_guess = "fire_unwetted"
+            elif "Thermal" in tab_name:
+                service_guess = "thermal_expansion"
+            else:
+                service_guess = "other"
+            tag_id = existing_tags[0]["id"] if existing_tags else db.create_psv_tag(proj_id, tag_num.strip(), service_type=service_guess)
+
+            widget_inputs, widget_results = self.extract_tab_data(current_tab)
+            last_res = getattr(current_tab, "last_res", None) or {}
+            db.save_sizing_case(
+                psv_tag_id=tag_id,
+                service=service_guess,
+                valve_type=str(widget_inputs.get("valve_type_combo", "conventional")),
+                inputs={"__tab_name__": tab_name, "widgets": widget_inputs, "calc_inputs": getattr(current_tab, "last_inputs", None) or {}},
+                results=last_res if last_res else widget_results,
+                meta=last_res.get("Result_Meta", {}) if isinstance(last_res, dict) else {},
+                verification_status=last_res.get("Verification_Status", "preliminary-verified") if isinstance(last_res, dict) else "preliminary-verified",
+            )
+            QMessageBox.information(self, "Basarili", f"'{proj_name.strip()} / {tag_num.strip()}' veritabanina kaydedildi.")
+        except Exception as e:
+            logging.error("save_to_db failed:\n%s", traceback.format_exc())
+            QMessageBox.critical(self, "Hata", f"Veritabani kaydi basarisiz: {e}")
+
+    def load_from_db(self):
+        try:
+            db = ProjectDatabase()
+            projects = db.list_projects()
+            if not projects:
+                QMessageBox.information(self, "Bilgi", "Veritabaninda kayitli proje bulunamadi.")
+                return
+            items = [f"{p['id']}: {p['name']} ({p['engineer'] or '-'})" for p in projects]
+            choice, ok = QInputDialog.getItem(self, "Proje Sec", "Proje:", items, 0, False)
+            if not ok or not choice:
+                return
+            proj_id = int(choice.split(":", 1)[0])
+            tags = db.list_psv_tags(proj_id)
+            if not tags:
+                QMessageBox.information(self, "Bilgi", "Bu projede kayitli PSV tag bulunamadi.")
+                return
+            tag_items = [f"{t['id']}: {t['tag_number']}" for t in tags]
+            t_choice, ok = QInputDialog.getItem(self, "PSV Tag Sec", "PSV Tag:", tag_items, 0, False)
+            if not ok or not t_choice:
+                return
+            tag_id = int(t_choice.split(":", 1)[0])
+            latest = db.get_latest_case(tag_id)
+            if not latest:
+                QMessageBox.information(self, "Bilgi", "Bu tag icin hesaplama revizyonu bulunamadi.")
+                return
+            payload = latest.get("inputs", {})
+            target_tab_name = payload.get("__tab_name__")
+            if target_tab_name:
+                for i in range(self.tabs.count()):
+                    if self.tabs.tabText(i) == target_tab_name:
+                        self.tabs.setCurrentIndex(i)
+                        break
+            widgets_data = payload.get("widgets", payload)
+            self.restore_tab_data(self.tabs.currentWidget(), widgets_data)
+            QMessageBox.information(self, "Basarili", f"Revizyon #{latest['revision']} yuklendi.")
+        except Exception as e:
+            logging.error("load_from_db failed:\n%s", traceback.format_exc())
+            QMessageBox.critical(self, "Hata", f"Veritabanindan yukleme basarisiz: {e}")
 
     def generate_report(self):
         try:
-            current_tab_name = self.tabs.tabText(self.tabs.currentIndex())
             current_tab = self.tabs.currentWidget()
+            if hasattr(current_tab, "export_report"):
+                current_tab.export_report()
+                return
+            current_tab_name = self.tabs.tabText(self.tabs.currentIndex())
             inputs, results = self.extract_tab_data(current_tab)
-            
-            # Check if calculated
             has_results = any(v != "-" and v != "Error" and v != "Calculating..." for v in results.values())
             if not has_results:
-                QMessageBox.warning(self, "Uyarı", "Lütfen rapor oluşturmadan önce HESAPLA butonuna basarak sonuçları elde edin.")
+                QMessageBox.warning(self, "Uyari", "Lutfen rapor olusturmadan once HESAPLA butonuna basin.")
                 return
-                
-            try:
-                generate_and_open_report(current_tab_name, inputs, results)
-            except Exception as e:
-                QMessageBox.critical(self, "Rapor Hatası", f"Rapor oluşturulurken hata oluştu: {e}")
+            generate_and_open_report(current_tab_name, inputs, results)
         except Exception:
             logging.error("generate_report failed:\n%s", traceback.format_exc())
-            QMessageBox.critical(self, "Hata", "Rapor oluşturulurken beklenmeyen bir hata oluştu.")
+            QMessageBox.critical(self, "Hata", "Rapor olusturulurken beklenmeyen bir hata olustu.")
+
+    def closeEvent(self, event):
+        for tab in (
+            self.tab_liquid, self.tab_gas, self.tab_twophase,
+            self.tab_fire_wetted, self.tab_fire_unwetted, self.tab_thermal,
+        ):
+            w = getattr(tab, "worker", None)
+            if w and w.isRunning():
+                w.wait(2000)
+        uw = getattr(self, "update_worker", None)
+        if uw and uw.isRunning():
+            uw.wait(2000)
+        super().closeEvent(event)
 
     def show_graph(self):
         try:
@@ -304,14 +523,14 @@ class PSVSizingApp(QMainWindow):
             current_tab = self.tabs.currentWidget()
             
             if not hasattr(current_tab, 'last_inputs'):
-                QMessageBox.warning(self, "Uyarı", "Lütfen grafik oluşturmadan önce HESAPLA butonuna basarak sonuçları elde edin.")
+                QMessageBox.warning(self, "Uyari", "Lutfen grafik olusturmadan once HESAPLA butonuna basarak sonuclari elde edin.")
                 return
                 
             _, results = self.extract_tab_data(current_tab)
             
             has_results = any(v != "-" and v != "Error" and v != "Calculating..." for v in results.values())
             if not has_results:
-                QMessageBox.warning(self, "Uyarı", "Lütfen grafik oluşturmadan önce HESAPLA butonuna basarak sonuçları elde edin.")
+                QMessageBox.warning(self, "Uyari", "Lutfen grafik olusturmadan once HESAPLA butonuna basarak sonuclari elde edin.")
                 return
 
             from desktop.graph_window import PlotWindow
@@ -320,15 +539,89 @@ class PSVSizingApp(QMainWindow):
             self.plot_win.exec_()
         except Exception:
             logging.error("show_graph failed:\n%s", traceback.format_exc())
-            QMessageBox.critical(self, "Hata", "Grafik oluşturulurken beklenmeyen bir hata oluştu.")
+            QMessageBox.critical(self, "Hata", "Grafik olusturulurken beklenmeyen bir hata olustu.")
+
+    def show_3d_view(self):
+        try:
+            current_tab = self.tabs.currentWidget()
+            if hasattr(current_tab, 'show_3d_view'):
+                current_tab.show_3d_view()
+        except Exception:
+            logging.error("show_3d_view failed:\n%s", traceback.format_exc())
+            QMessageBox.critical(self, "Hata", "3D goruntuleyici acilirken hata olustu.")
+
+    def _apply_db_case(self, case_record):
+        payload = case_record.get("inputs", {})
+        target_tab_name = payload.get("__tab_name__")
+        if target_tab_name:
+            for i in range(self.tabs.count()):
+                if self.tabs.tabText(i) == target_tab_name:
+                    self.tabs.setCurrentIndex(i)
+                    break
+        widgets_data = payload.get("widgets", payload)
+        self.restore_tab_data(self.tabs.currentWidget(), widgets_data)
+        QMessageBox.information(self, "Basarili", f"Revizyon #{case_record.get('revision', '?')} yuklendi.")
+
+    def show_db_browser(self):
+        try:
+            from desktop.db_window import ProjectDbDialog
+            dlg = ProjectDbDialog(self, on_load_case=self._apply_db_case)
+            dlg.exec_()
+        except Exception:
+            logging.error("show_db_browser failed:\n%s", traceback.format_exc())
+            QMessageBox.critical(self, "Hata", "Proje veritabani tarayicisi acilirken hata olustu.")
+
+    def show_fanno_piping(self):
+        try:
+            from desktop.piping_window import FannoPipingDialog
+            current_tab = self.tabs.currentWidget()
+            defaults = {}
+            li = getattr(current_tab, "last_inputs", None) or {}
+            if li.get("w_lb_h"):
+                defaults["w_lb_h"] = f"{li['w_lb_h']:.2f}"
+            if li.get("p1_psia"):
+                defaults["p_in_psia"] = f"{li['p1_psia']:.2f}"
+            if li.get("set_pressure_psig"):
+                defaults["set_pressure_psig"] = f"{li['set_pressure_psig']:.2f}"
+            if li.get("t_rankine"):
+                defaults["t_rankine"] = f"{li['t_rankine']:.2f}"
+            if li.get("mw"):
+                defaults["mw"] = f"{li['mw']:.2f}"
+            if li.get("k"):
+                defaults["k"] = f"{li['k']:.4f}"
+            if li.get("z"):
+                defaults["z"] = f"{li['z']:.4f}"
+            dlg = FannoPipingDialog(self, defaults=defaults)
+            dlg.exec_()
+        except Exception:
+            logging.error("show_fanno_piping failed:\n%s", traceback.format_exc())
+            QMessageBox.critical(self, "Hata", "Fanno boru hesabi penceresi acilirken hata olustu.")
+
+    def show_unit_converter(self):
+        try:
+            from desktop.unit_converter_window import UnitConverterDialog
+            dlg = UnitConverterDialog(self)
+            dlg.exec_()
+        except Exception:
+            logging.error("show_unit_converter failed:\n%s", traceback.format_exc())
+            QMessageBox.critical(self, "Hata", "Birim donusturucu penceresi acilirken hata olustu.")
+
+    def show_self_test(self):
+        try:
+            from desktop.self_test_window import SelfTestWindow
+            dlg = SelfTestWindow(self)
+            dlg.exec_()
+        except Exception:
+            logging.error("show_self_test failed:\n%s", traceback.format_exc())
+            QMessageBox.critical(self, "Hata", "Otomatik dogrulama penceresi acilirken hata olustu.")
 
     def check_update(self):
         try:
             self.calc_btn_update = self.sender()
             if self.calc_btn_update:
                 self.calc_btn_update.setEnabled(False)
-            self._update_status = QLabel("Güncelleme kontrol ediliyor...", self)
-            self._update_status.setStyleSheet("color: #7f8c8d; font-style: italic;")
+            self._update_status = QLabel("Guncelleme kontrol ediliyor...", self)
+            self._update_status.setStyleSheet("color: #475569; font-style: italic;")
             self.statusBar().addWidget(self._update_status)
 
             self.update_worker = UpdateCheckWorker(GITHUB_RELEASES_URL)
@@ -337,7 +630,7 @@ class PSVSizingApp(QMainWindow):
             self.update_worker.start()
         except Exception:
             logging.error("check_update failed:\n%s", traceback.format_exc())
-            self._show_update_error("Güncelleme kontrolü başlatılamadı.")
+            self._show_update_error("Guncelleme kontrolu baslatilamadi.")
 
     def _on_update_check_success(self, data):
         try:
@@ -353,7 +646,7 @@ class PSVSizingApp(QMainWindow):
             assets = data.get("assets", [])
 
             if not latest_tag:
-                self._show_update_error("Sürüm bilgisi alınamadı.")
+                self._show_update_error("Surum bilgisi alinamadi.")
                 return
 
             current = parse_version(APP_VERSION)
@@ -362,10 +655,10 @@ class PSVSizingApp(QMainWindow):
             if latest > current:
                 self._show_update_available(latest_tag, release_notes, html_url, assets)
             else:
-                QMessageBox.information(self, "Güncelleme", f"PSV Sizing Suite ({APP_VERSION})\n\nProgramınız güncel.")
+                QMessageBox.information(self, "Guncelleme", f"PSV Sizing Suite ({APP_VERSION})\n\nPrograminiz guncel.")
         except Exception:
             logging.error("_on_update_check_success failed:\n%s", traceback.format_exc())
-            self._show_update_error("Güncelleme kontrolü sonucu işlenemedi.")
+            self._show_update_error("Guncelleme kontrolu sonucu islenemedi.")
 
     def _on_update_check_error(self, err_msg):
         try:
@@ -395,14 +688,15 @@ class PSVSizingApp(QMainWindow):
         reply = QMessageBox.question(self, "Guncelleme Mevcut", msg, QMessageBox.Yes | QMessageBox.No)
         if reply == QMessageBox.Yes:
             if not asset:
-                webbrowser.open(url)
+                if not _safe_open_url(url):
+                    QMessageBox.warning(self, "Guvenlik", "Gecersiz guncelleme adresi.")
                 return
             dialog = DownloadDialog(tag, asset, self)
             dialog.start_download()
             if dialog.exec_() == QDialog.Accepted and dialog.downloaded_path:
-                self._install_downloaded_update(dialog.downloaded_path, asset.get("name", ""))
+                self._install_downloaded_update(dialog.downloaded_path, asset.get("name", ""), tag=tag)
 
-    def _install_downloaded_update(self, file_path, asset_name):
+    def _install_downloaded_update(self, file_path, asset_name, tag=None):
         system = platform.system()
         info = get_platform_info()
         reply = QMessageBox.question(
@@ -420,10 +714,16 @@ class PSVSizingApp(QMainWindow):
         if system == "Windows":
             if info["is_managed"] and asset_name.endswith(".exe"):
                 self._install_windows_managed(file_path)
+            elif info["frozen"]:
+                self._install_windows_portable(file_path, tag=tag)
             else:
-                self._install_windows_portable(file_path)
+                QMessageBox.information(
+                    self, "Guncelleme",
+                    "Kaynak kod/gelistirme ortaminda otomatik tasinabilir guncelleme devre disidir. "
+                    "Lutfen 'git pull' veya surum paketini kullanin.",
+                )
         elif system == "Darwin":
-            self._install_macos(file_path)
+            self._install_macos(file_path, tag=tag)
         else:
             QMessageBox.warning(self, "Hata", f"Bu isletim sistemi icin otomatik kurulum desteklenmiyor: {system}")
             if backup_dir:
@@ -448,50 +748,77 @@ class PSVSizingApp(QMainWindow):
 
     def _install_windows_managed(self, setup_path):
         try:
-            subprocess.Popen([setup_path, "/S"], shell=True)
+            subprocess.Popen([setup_path, "/S"], shell=False)
             QApplication.quit()
         except Exception as e:
             QMessageBox.critical(self, "Hata", f"Kurulum baslatilamadi: {e}")
 
-    def _install_windows_portable(self, zip_path):
+    def _install_windows_portable(self, zip_path, tag=None):
         exe_dir = os.path.dirname(sys.executable)
-        batch_path = os.path.join(exe_dir, "update_psv.bat")
-        batch_content = f"""@echo off
-title PSV Sizing Suite - Guncelleme
-echo Guncelleme uygulaniyor, lutfen bekleyin...
-timeout /t 3 /nobreak >nul
-powershell -Command "Expand-Archive -Path '{zip_path}' -DestinationPath '%~dp0' -Force"
-start "" "%~dp0PSV_Sizing_Suite_{APP_VERSION}.exe"
-del "%~f0"
-"""
+        target_ver = re.sub(r"[^A-Za-z0-9._-]", "_", tag or APP_VERSION)
+        staging_dir = tempfile.mkdtemp(prefix="psv_stage_")
         try:
-            with open(batch_path, "w") as f:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                base_real = os.path.realpath(staging_dir)
+                for member in zf.infolist():
+                    dest_real = os.path.realpath(os.path.join(staging_dir, member.filename))
+                    if not (dest_real == base_real or dest_real.startswith(base_real + os.sep)):
+                        raise ValueError(f"Unsafe zip member path: {member.filename}")
+                zf.extractall(staging_dir)
+
+            batch_path = os.path.join(exe_dir, "update_psv.bat")
+            safe_exe = f"PSV_Sizing_Suite_{target_ver}.exe"
+            batch_content = (
+                "@echo off\n"
+                "title PSV Sizing Suite - Guncelleme\n"
+                "echo Guncelleme uygulaniyor, lutfen bekleyin...\n"
+                "timeout /t 3 /nobreak >nul\n"
+                f'xcopy /E /Y /I "{staging_dir}\\*" "%~dp0"\n'
+                f'rmdir /S /Q "{staging_dir}"\n'
+                f'start "" "%~dp0{safe_exe}"\n'
+                'del "%~f0"\n'
+            )
+            with open(batch_path, "w", encoding="utf-8") as f:
                 f.write(batch_content)
-            subprocess.Popen(["cmd", "/c", "start", "", batch_path],
-                             shell=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(["cmd.exe", "/c", batch_path],
+                             shell=False, creationflags=creation_flags)
             QApplication.quit()
         except Exception as e:
             QMessageBox.critical(self, "Hata", f"Guncelleme baslatilamadi: {e}")
 
-    def _install_macos(self, dmg_path):
-        app_name = f"PSV_Sizing_Suite_{APP_VERSION}"
+    def _install_macos(self, dmg_path, tag=None):
+        target_ver = re.sub(r"[^A-Za-z0-9._-]", "_", tag or APP_VERSION)
+        app_name = f"PSV_Sizing_Suite_{target_ver}"
+        script_dir = tempfile.mkdtemp(prefix="psv_upd_script_")
+        os.chmod(script_dir, 0o700)
+        script_path = os.path.join(script_dir, "update_psv.sh")
+
+        q_dmg = shlex.quote(dmg_path)
+        q_dmg_dir = shlex.quote(os.path.dirname(dmg_path))
+        q_vol = shlex.quote(f"/Volumes/{app_name}")
+        q_vol_app = shlex.quote(f"/Volumes/{app_name}/{app_name}.app")
+        q_dest_app = shlex.quote(f"/Applications/{app_name}.app")
+        q_script_dir = shlex.quote(script_dir)
+        admin_cmd = f"cp -R {q_vol_app} /Applications/"
+        q_admin_osa = shlex.quote(f'do shell script {json.dumps(admin_cmd)} with administrator privileges')
+
         script = f"""#!/bin/bash
 
 sleep 3
-hdiutil attach "{dmg_path}" -nobrowse -quiet
-cp -R "/Volumes/{app_name}/{app_name}.app" /Applications/ 2>/dev/null
+hdiutil attach {q_dmg} -nobrowse -quiet
+cp -R {q_vol_app} /Applications/ 2>/dev/null
 if [ $? -ne 0 ]; then
-    osascript -e 'do shell script "cp -R \\"/Volumes/{app_name}/{app_name}.app\\" /Applications/" with administrator privileges'
+    osascript -e {q_admin_osa}
 fi
-hdiutil detach "/Volumes/{app_name}" -quiet
-open /Applications/{app_name}.app
-rm -rf "{dmg_path}" "$(dirname "{dmg_path}")"
+hdiutil detach {q_vol} -quiet
+open {q_dest_app}
+rm -rf {q_dmg} {q_dmg_dir} {q_script_dir}
 """
-        script_path = "/tmp/update_psv.sh"
         try:
-            with open(script_path, "w") as f:
+            with open(script_path, "w", encoding="utf-8") as f:
                 f.write(script)
-            os.chmod(script_path, 0o755)
+            os.chmod(script_path, 0o700)
             subprocess.Popen(["bash", script_path],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             QApplication.quit()
@@ -527,7 +854,6 @@ rm -rf "{dmg_path}" "$(dirname "{dmg_path}")"
 
     def show_about(self):
         try:
-            from PyQt5.QtCore import QSize
             about_text = (
                 f"<h2>PSV Sizing Suite {APP_VERSION}</h2>"
                 f"<p><b>Advanced Engineering Calculation Platform</b><br>"
@@ -539,7 +865,7 @@ rm -rf "{dmg_path}" "$(dirname "{dmg_path}")"
                 f"<tr><td>§5.6</td><td>Gas/Vapor Sizing (C=520, F2=735, Eq.12-16)</td></tr>"
                 f"<tr><td>§5.7</td><td>Steam Sizing — Napier (51.5, Kn, Ksh, Tables 12-13)</td></tr>"
                 f"<tr><td>§5.8</td><td>Liquid Sizing (38, Re=2800, Eq.32-35)</td></tr>"
-                f"<tr><td>§5.8.1.3</td><td>Viscosity Correction Kv = (0.9935 + 2.878/Re^0.5 + 342.75/Re^1.5)^-1, Eq.34</td></tr>"
+                f"<tr><td>§5.8.1.3</td><td>Viscosity Correction Kv = (1 + 170/Re)^-0.5, Eq.34</td></tr>"
                 f"<tr><td>§5.3</td><td>Backpressure Kb — Fig.31/32/37, Fig.C.3</td></tr>"
                 f"<tr><td>§4.2 / §5.2</td><td>Prelim Kd: Gas=0.975, Liquid=0.65; Pilot Kd: Gas=0.99, Liquid=0.80, 2-Phase=0.85</td></tr>"
                 f"<tr><td>Annex C</td><td>Two-Phase Omega Method (ηc Eq.C.15, G=68.09, A=W/(25·G·Kd))</td></tr>"
@@ -554,8 +880,7 @@ rm -rf "{dmg_path}" "$(dirname "{dmg_path}")"
                 f"<tr><td><b>API 526</b></td><td>2023 Ed. — Orifices D(0.110) through T(26.0) sq.in</td></tr>"
                 f"</table>"
                 f"<hr>"
-                f"<p><b>Test Suite:</b> 185 tests passed<br>"
-                f"<b>Version:</b> {APP_VERSION}<br>"
+                f"<p><b>Version:</b> {APP_VERSION}<br>"
                 f"<b>GitHub:</b> github.com/SLedgehammer-dev12/PSV_Sizing_Suite</p>"
             )
             msg = QMessageBox(self)
@@ -567,7 +892,7 @@ rm -rf "{dmg_path}" "$(dirname "{dmg_path}")"
             msg.exec_()
         except Exception:
             logging.error("show_about failed:\n%s", traceback.format_exc())
-            QMessageBox.critical(self, "Hata", "Hakkinda penceresi gösterilemedi.")
+            QMessageBox.critical(self, "Hata", "Hakkinda penceresi gosterilemedi.")
 
     def change_user_pw(self):
         try:
@@ -583,47 +908,84 @@ rm -rf "{dmg_path}" "$(dirname "{dmg_path}")"
                 QMessageBox.warning(self, "Hata", "Sifre en az 8 karakter olmalidir.")
         except Exception:
             logging.error("change_user_pw failed:\n%s", traceback.format_exc())
-            QMessageBox.critical(self, "Hata", "Sifre degistirilirken bir hata oluştu.")
+            QMessageBox.critical(self, "Hata", "Sifre degistirilirken bir hata olustu.")
 
 class LoginDialog(QDialog):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Sisteme Giriş")
-        self.setFixedSize(300, 150)
+        self.setWindowTitle("Sisteme Giris — PSV Sizing Suite")
+        self.setFixedSize(440, 270)
+        self.setStyleSheet(APP_STYLESHEET)
         self.role = None
         self.init_ui()
 
     def init_ui(self):
         layout = QVBoxLayout()
+        layout.setSpacing(10)
+        layout.setContentsMargins(18, 16, 18, 16)
+
+        title_lbl = QLabel(f"PSV Sizing Suite {APP_VERSION}")
+        title_lbl.setStyleSheet("font-size: 16px; font-weight: 700; color: #1E3A5F;")
+        sub_lbl = QLabel("API 520 / API 521 Basinc Emniyet Vanasi Boyutlandirma Platformu")
+        sub_lbl.setWordWrap(True)
+        sub_lbl.setStyleSheet("font-size: 11px; color: #475569;")
+        layout.addWidget(title_lbl)
+        layout.addWidget(sub_lbl)
+
         form = QFormLayout()
-        
+        form.setSpacing(8)
+
         self.user_input = QComboBox()
         self.user_input.addItems(["user", "admin"])
-        
+
         self.pw_input = QLineEdit()
         self.pw_input.setEchoMode(QLineEdit.Password)
-        
-        form.addRow("Kullanıcı:", self.user_input)
-        form.addRow("Şifre:", self.pw_input)
-        
+        self.pw_input.setPlaceholderText("Sifrenizi girin")
+        self.pw_input.returnPressed.connect(self.attempt_login)
+
+        self.show_pw_check = QCheckBox("Sifreyi goster")
+        self.show_pw_check.toggled.connect(
+            lambda checked: self.pw_input.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
+        )
+
+        form.addRow("Kullanici:", self.user_input)
+        form.addRow("Sifre:", self.pw_input)
+        form.addRow("", self.show_pw_check)
+        layout.addLayout(form)
+
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet("color: #DC2626; font-size: 11px; font-weight: 600;")
+        self.status_label.setVisible(False)
+        layout.addWidget(self.status_label)
+
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        ok_btn = self.buttons.button(QDialogButtonBox.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("Giris Yap")
+            ok_btn.setObjectName("primaryButton")
+        cancel_btn = self.buttons.button(QDialogButtonBox.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setText("Iptal")
         self.buttons.accepted.connect(self.attempt_login)
         self.buttons.rejected.connect(self.reject)
-        
-        layout.addLayout(form)
+
         layout.addWidget(self.buttons)
         self.setLayout(layout)
 
     def attempt_login(self):
         username = self.user_input.currentText()
         password = self.pw_input.text()
+        self.status_label.setVisible(False)
 
         lockout = get_lockout_remaining(username)
         if lockout > 0:
             mins = lockout // 60
             secs = lockout % 60
-            QMessageBox.warning(self, "Hesap Kilitlendi",
-                f"Cok fazla hatali giris denemesi. Lutfen {mins} dakika {secs} saniye sonra tekrar deneyin.")
+            msg = f"Cok fazla hatali giris denemesi. Lutfen {mins} dk {secs} sn sonra tekrar deneyin."
+            self.status_label.setText(msg)
+            self.status_label.setVisible(True)
+            QMessageBox.warning(self, "Hesap Kilitlendi", msg)
             return
 
         if check_login(username, password):
@@ -633,6 +995,8 @@ class LoginDialog(QDialog):
             else:
                 self.accept()
         else:
+            self.status_label.setText("Hatali sifre! Lutfen tekrar deneyin.")
+            self.status_label.setVisible(True)
             QMessageBox.warning(self, "Hata", "Hatali sifre! Lutfen tekrar deneyin.")
 
     def _prompt_password_change(self, username):
@@ -723,4 +1087,12 @@ class DownloadDialog(QDialog):
     def _cancel(self):
         if self.worker:
             self.worker.cancel()
+            if self.worker.isRunning():
+                self.worker.wait(2000)
         self.reject()
+
+    def closeEvent(self, event):
+        if getattr(self, "worker", None) and self.worker.isRunning():
+            self.worker.cancel()
+            self.worker.wait(2000)
+        super().closeEvent(event)

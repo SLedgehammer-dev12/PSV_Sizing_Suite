@@ -1,6 +1,8 @@
 import math
 from typing import Dict, Any, Union, Optional
 from .valve_selection import select_orifice
+from .constants import GPM_TO_LPM, PSIA_TO_BARA, LBFT3_TO_KGM3, KD_MIN, KD_MAX
+from .validation import ValidationError, validate_positive, validate_non_negative, validate_range
 
 # -----------------------------------------------------------------------------
 # Bilinear Interpolation for Superheat Correction Factor Ksh (psvpy)
@@ -126,6 +128,8 @@ def get_water_sat_temp_f(p1_psia: float) -> float:
         if p_kpa <= 0:
             p_kpa = 101.325
         lnP = math.log(p_kpa)
+        if abs(lnP) < 1e-12:
+            lnP = 1e-12
         tA = 0.00379302
         tB = -0.000220828
         tC = -0.000425693
@@ -166,7 +170,8 @@ def calculate_napier_steam_area(
     num_valves: int = 1,
 ) -> Dict[str, Any]:
     """
-    Calculate required relief area for steam using the Napier formula (API 520 Section 5.6).
+    Calculate required relief area for steam using the Napier formula (API 520 Section 5.7)
+    for critical flow, or general subcritical gas equation (5.6.4 Eq. 16) for subcritical flow.
     
     Parameters:
     w_lb_h: Required mass flow rate (lb/h)
@@ -178,6 +183,24 @@ def calculate_napier_steam_area(
     kc: Combination correction factor for rupture disk (typically 1.0)
     num_valves: Number of parallel valves
     """
+    validate_positive(w_lb_h, "Mass Flow Rate (W)")
+    validate_positive(p1_psia, "Relieving Pressure (P1)")
+    validate_non_negative(p2_psia, "Back Pressure (P2)")
+    if p2_psia >= p1_psia:
+        raise ValidationError(f"Back Pressure (P2={p2_psia:.2f}) must be less than Relieving Pressure (P1={p1_psia:.2f})")
+    if p1_psia > 3200.0:
+        raise ValidationError(
+            "Napier steam Kn correction is only valid up to 3200 psia "
+            "(supercritical steam requires special evaluation)."
+        )
+    if t_rankine is not None:
+        validate_positive(t_rankine, "Temperature (Rankine)")
+    validate_range(kd, "Discharge Coefficient (Kd)", KD_MIN, KD_MAX)
+    validate_positive(kb, "Back Pressure Factor (Kb)")
+    validate_positive(kc, "Combination Factor (Kc)")
+    if num_valves < 1:
+        raise ValidationError("num_valves must be >= 1")
+
     # High pressure correction factor Kn (API 520: valid for 1500 < P1 <= 3200 psia)
     if p1_psia > 1500.0:
         kn = (0.1906 * p1_psia - 1000.0) / (0.2292 * p1_psia - 1061.0)
@@ -189,6 +212,54 @@ def calculate_napier_steam_area(
     if t_rankine is not None:
         t_f = t_rankine - 459.67
     ksh = get_ksh(p1_psia, t_f)
+
+    # Critical pressure ratio for saturated steam (k ~= 1.3).
+    k_steam = 1.3
+    p_critical_ratio = (2.0 / (k_steam + 1.0)) ** (k_steam / (k_steam - 1.0))
+    flow_type = "CRITICAL" if p2_psia <= p_critical_ratio * p1_psia else "SUBCRITICAL"
+
+    if flow_type == "SUBCRITICAL":
+        from .gas_relief import calculate_gas_relief_area
+        t_eff = t_rankine if t_rankine is not None else (get_water_sat_temp_f(p1_psia) + 459.67)
+        z_steam = 1.0
+        k_sub = k_steam
+        try:
+            import CoolProp.CoolProp as CP
+            t_k = t_eff * 5.0 / 9.0
+            p_pa = p1_psia * 6894.757
+            z_cp = float(CP.PropsSI("Z", "T", t_k, "P", p_pa, "Water"))
+            a_cp = float(CP.PropsSI("speed_of_sound", "T", t_k, "P", p_pa, "Water"))
+            rho_cp = float(CP.PropsSI("D", "T", t_k, "P", p_pa, "Water"))
+            n_cp = (a_cp ** 2 * rho_cp) / p_pa
+            if 0.2 <= z_cp <= 1.2:
+                z_steam = z_cp
+            if 1.05 <= n_cp <= 1.6:
+                k_sub = n_cp
+        except Exception:
+            pass
+        gas_res = calculate_gas_relief_area(
+            w_lb_h=w_lb_h, p1_psia=p1_psia, p2_psia=p2_psia,
+            t_rankine=t_eff, z=z_steam, mw=18.015, k=k_sub,
+            kd=kd, kb=1.0, kc=kc, num_valves=num_valves,
+        )
+        a_req_per_valve = gas_res['Required_Area_sqin']
+        letter = gas_res['Selected_Orifice_Letter']
+        selected_area = gas_res['Selected_Orifice_Area_sqin']
+        return {
+            'Required_Area_sqin': a_req_per_valve,
+            'Required_Area_mm2': a_req_per_valve * 645.16,
+            'Selected_Orifice_Letter': letter,
+            'Selected_Orifice_Area_sqin': selected_area,
+            'Selected_Orifice_Area_mm2': selected_area * 645.16,
+            'Kn': kn,
+            'Ksh': ksh,
+            'Ksh_Basis': 'Subcritical steam sized via API 520 5.6.4 Eq (16) gas equation',
+            'Kb': 1.0,
+            'Kc': kc,
+            'Num_Valves': num_valves,
+            'Flow_Type': flow_type,
+            'Subcritical_Method_Used': True,
+        }
     
     # Napier constant: 51.5 in standard API 520, but psvpy uses 51.45.
     # We will use 51.5 to be strictly compliant with API 520.
@@ -199,7 +270,7 @@ def calculate_napier_steam_area(
     # A_req = W / (51.5 * P1 * Kd * Kb * Kc * Kn * Ksh)
     denominator = cnapier * p1_psia * kd * kb * kc * kn * ksh
     if denominator <= 0:
-        raise ValueError("Invalid parameters resulting in zero or negative denominator.")
+        raise ValidationError("Invalid parameters resulting in zero or negative denominator.")
         
     a_req = w_lb_h / denominator
     a_req_per_valve = a_req / num_valves
@@ -209,10 +280,6 @@ def calculate_napier_steam_area(
     # Metric conversion: 1 sq.in = 645.16 mm²
     a_req_mm2 = a_req_per_valve * 645.16
     selected_area_mm2 = selected_area * 645.16
-    
-    # Critical pressure ratio for saturated steam (k ~= 1.3).
-    k_steam = 1.3
-    p_critical_ratio = (2.0 / (k_steam + 1.0)) ** (k_steam / (k_steam - 1.0))
 
     return {
         'Required_Area_sqin': a_req_per_valve,
@@ -222,10 +289,13 @@ def calculate_napier_steam_area(
         'Selected_Orifice_Area_mm2': selected_area_mm2,
         'Kn': kn,
         'Ksh': ksh,
+        'Ksh_Basis': 'API 520 Part I 10th ed. Table 12/13 superheat factor '
+                     '(Ksh = 1.0 when saturated or temperature not supplied)',
         'Kb': kb,
         'Kc': kc,
         'Num_Valves': num_valves,
-        'Flow_Type': "CRITICAL" if p2_psia <= p_critical_ratio * p1_psia else "SUBCRITICAL",
+        'Flow_Type': flow_type,
+        'Subcritical_Method_Used': False,
     }
 
 
@@ -263,6 +333,21 @@ def area_relief_2phase_subcooled(
     kv: Viscosity correction factor
     num_valves: Number of parallel valves
     """
+    validate_positive(q_l_min, "Volumetric Flow Rate (Q)")
+    validate_positive(p1_bara, "Relieving Pressure (P1)")
+    validate_non_negative(p2_bara, "Back Pressure (P2)")
+    if p2_bara >= p1_bara:
+        raise ValidationError("Back pressure must be less than relieving pressure.")
+    validate_positive(ps_bara, "Saturation Pressure (Ps)")
+    validate_positive(rho1_kg_m3, "Liquid Density (rho1)")
+    validate_positive(rho9_kg_m3, "Flashing Density (rho9)")
+    validate_range(kd, "Discharge Coefficient (Kd)", KD_MIN, KD_MAX)
+    validate_positive(kb, "Back Pressure Factor (Kb)")
+    validate_positive(kc, "Combination Factor (Kc)")
+    validate_positive(kv, "Viscosity Factor (Kv)")
+    if num_valves < 1:
+        raise ValidationError("num_valves must be >= 1")
+
     # Convert pressures from bar to Pa
     P1 = p1_bara * 1e5
     P2 = p2_bara * 1e5
@@ -291,16 +376,9 @@ def area_relief_2phase_subcooled(
     else:
         # Low subcooling
         if eta_s > eta_st:
-            # Safe guard to avoid division by zero or negative sqrt
-            denom = 2.0 * ws - 1.0
-            if abs(denom) < 1e-10:
-                denom = 1e-10 if denom >= 0 else -1e-10
-            
-            term_val = 1.0 - (1.0 / eta_s) * (denom / (2.0 * ws))
-            term_val = max(term_val, 0.0)
-            
-            eta_c_ = eta_s * (2.0 * ws / denom) * (1.0 - math.sqrt(term_val))
-            eta_c = eta_c_
+            # Rationalized form avoids catastrophic cancellation and division by zero near ws = 0.5
+            radicand = max(1.0 - (2.0 * ws - 1.0) / (2.0 * ws * eta_s), 0.0)
+            eta_c = 1.0 / (1.0 + math.sqrt(radicand))
         else:
             eta_c = eta_s
 
@@ -321,6 +399,9 @@ def area_relief_2phase_subcooled(
             denom_G = 1e-10
             
         G = math.sqrt(term_flux) * math.sqrt(P1 * rho1_kg_m3) / denom_G
+
+    if G <= 0:
+        raise ValidationError("Calculated two-phase mass flux is non-positive.")
 
     # Required area in mm² (equation from PolyKin)
     # A = 16.67 * Q * rho1 / (Kd * Kb * Kc * Kv * G)
@@ -350,3 +431,66 @@ def area_relief_2phase_subcooled(
         'Kv': kv,
         'Num_Valves': num_valves,
     }
+
+
+def calculate_subcooled_flashing_area_usc(
+    q_gpm: float,
+    p1_psia: float,
+    p2_psia: float,
+    ps_psia: float,
+    rho1_lb_ft3: float,
+    rho9_lb_ft3: float,
+    kd: float = 0.65,
+    kb: float = 1.0,
+    kc: float = 1.0,
+    kv: float = 1.0,
+    num_valves: int = 1,
+) -> Dict[str, Any]:
+    """
+    USC wrapper for subcooled-liquid flashing relief (API 520 Part I
+    Annex C.2.3, ``area_relief_2phase_subcooled``).
+
+    Converts USC inputs to the metric routine and back, so engine, API
+    and UI layers stay in USC units.
+
+    Parameters
+    ----------
+    q_gpm : Relieving volume flow rate (US gpm)
+    p1_psia : Upstream relieving pressure, absolute (psia)
+    p2_psia : Downstream backpressure, absolute (psia)
+    ps_psia : Saturation (bubble) pressure at relieving temperature (psia)
+    rho1_lb_ft3 : Liquid density at relieving conditions (lb/ft3)
+    rho9_lb_ft3 : Overall density at 90% of Ps (lb/ft3)
+    """
+    for name, value in (
+        ("q_gpm", q_gpm), ("p1_psia", p1_psia), ("ps_psia", ps_psia),
+        ("rho1_lb_ft3", rho1_lb_ft3), ("rho9_lb_ft3", rho9_lb_ft3),
+    ):
+        if value is None or value <= 0:
+            raise ValueError(f"{name} must be positive.")
+    if p2_psia is None or p2_psia < 0:
+        raise ValueError("p2_psia must be non-negative.")
+    if p2_psia >= p1_psia:
+        raise ValueError("Back pressure must be less than relieving pressure.")
+    if ps_psia >= p1_psia:
+        raise ValueError("Saturation pressure ps_psia must be strictly less than relieving pressure p1_psia for subcooled service.")
+    if rho9_lb_ft3 > rho1_lb_ft3:
+        raise ValueError("Flashing density rho9_lb_ft3 must be <= liquid density rho1_lb_ft3 (flashing cannot increase density).")
+    if num_valves < 1:
+        raise ValueError("num_valves must be >= 1")
+
+    res = area_relief_2phase_subcooled(
+        q_l_min=q_gpm * GPM_TO_LPM,
+        p1_bara=p1_psia * PSIA_TO_BARA,
+        p2_bara=p2_psia * PSIA_TO_BARA,
+        ps_bara=ps_psia * PSIA_TO_BARA,
+        rho1_kg_m3=rho1_lb_ft3 * LBFT3_TO_KGM3,
+        rho9_kg_m3=rho9_lb_ft3 * LBFT3_TO_KGM3,
+        kd=kd, kb=kb, kc=kc, kv=kv, num_valves=num_valves,
+    )
+    res["Inputs_USC"] = {
+        "q_gpm": q_gpm, "p1_psia": p1_psia, "p2_psia": p2_psia,
+        "ps_psia": ps_psia, "rho1_lb_ft3": rho1_lb_ft3,
+        "rho9_lb_ft3": rho9_lb_ft3,
+    }
+    return res

@@ -6,75 +6,109 @@ from core.unit_converter import (barg_to_psia, m2_to_sqft,
                                  c_to_rankine, kcal_kg_to_btu_lb, kw_to_btu_h, kcal_h_to_btu_h)
 from desktop.workers import FireWettedWorker, FireUnwettedWorker, ThermalWorker
 from desktop.base_tab import BaseCalcTab
+from desktop.theme import attach_numeric_validator
 
 class FireWettedTab(BaseCalcTab):
     def __init__(self):
-        super().__init__("Fire (Wetted)", calc_button_color="#e74c3c")
+        super().__init__("Fire (Wetted)", calc_button_color="#1E3A5F")
+
+    def _context_hint(self):
+        return (
+            "API 521 §4.4.13 Eq. 7-8 (Islak Yangin): Islanan yuzey alani A, buharlasma gizli isisi hfg ve "
+            "cevre faktoru F'yi girin (yalitimsiz: 1.0, uygun yalitimli: 0.3)."
+        )
 
     def init_inputs(self):
-        input_group = QGroupBox("Inputs (Fire Wetted)")
-        form_layout = QFormLayout()
+        input_group = QGroupBox("Girdiler (Islak Yangin Senaryosu - API 521)")
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
 
         area_layout = QHBoxLayout()
         self.area_input = QLineEdit("12.836")
+        attach_numeric_validator(self.area_input, 1e-4, 1e8, allow_zero=False, tip="Yangina maruz kalan islak yuzey alani")
         self.area_unit = QComboBox()
         self.area_unit.addItems(["sq.ft", "m2"])
         area_layout.addWidget(self.area_input)
         area_layout.addWidget(self.area_unit)
-        form_layout.addRow("Wetted Area:", area_layout)
 
         hvap_layout = QHBoxLayout()
         self.hvap_input = QLineEdit("50")
+        attach_numeric_validator(self.hvap_input, 0.1, 1e5, allow_zero=False, tip="Tahliye kosulundaki buharlasma gizli isisi")
         self.hvap_unit = QComboBox()
         self.hvap_unit.addItems(["kcal/kg", "Btu/lb"])
         hvap_layout.addWidget(self.hvap_input)
         hvap_layout.addWidget(self.hvap_unit)
-        form_layout.addRow("Latent Heat of Vap.:", hvap_layout)
 
         p1_layout = QHBoxLayout()
         self.p1_input = QLineEdit("16.94")
+        attach_numeric_validator(self.p1_input, 0.01, 1e6, allow_zero=False, tip="Tahliye basinci P1 (Yanginda %21 asiri basinc)")
         self.p1_unit = QComboBox()
         self.p1_unit.addItems(["barg", "psia"])
         p1_layout.addWidget(self.p1_input)
         p1_layout.addWidget(self.p1_unit)
-        form_layout.addRow("Relieving Pressure (P1):", p1_layout)
 
         self.t_input = QLineEdit("564.67")
-        form_layout.addRow("Gas Temp (°R):", self.t_input)
+        attach_numeric_validator(self.t_input, 1.0, 5000.0, allow_zero=False, tip="Gaz tahliye sicakligi (Rankine)")
 
         self.z_input = QLineEdit("0.92")
-        form_layout.addRow("Compressibility (Z):", self.z_input)
+        attach_numeric_validator(self.z_input, 0.05, 3.0, allow_zero=False, tip="Sikistirilabilirlik faktoru Z")
 
         self.mw_input = QLineEdit("21")
-        form_layout.addRow("Molecular Weight (MW):", self.mw_input)
+        attach_numeric_validator(self.mw_input, 1.0, 1000.0, allow_zero=False, tip="Buhar molekul agirligi MW")
 
         self.k_input = QLineEdit("1.3")
-        form_layout.addRow("Spec. Heat Ratio (k):", self.k_input)
+        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozguel isi orani k = Cp/Cv")
 
         self.f_input = QLineEdit("1.0")
-        form_layout.addRow("Environment Factor (F):", self.f_input)
+        attach_numeric_validator(self.f_input, 0.0, 2.0, allow_zero=True, tip="API 521 Cevre Faktoru F: 1.0 (ciplak), 0.3 (yalitimli), 0.03 (toprak alti)")
 
         p2_layout = QHBoxLayout()
-        self.p2_input = QLineEdit("14.7")
+        self.p2_input = QLineEdit("0.0")
+        attach_numeric_validator(self.p2_input, 0.0, 1e6, allow_zero=True, tip="Toplam karsi basinc P2")
         self.p2_unit = QComboBox()
         self.p2_unit.addItems(["barg", "psia"])
         p2_layout.addWidget(self.p2_input)
         p2_layout.addWidget(self.p2_unit)
-        form_layout.addRow("Back Pressure (P2):", p2_layout)
 
         self.valve_type_combo = QComboBox()
         self.valve_type_combo.addItems(["conventional", "balanced_bellows", "pilot"])
-        form_layout.addRow("Valve Type:", self.valve_type_combo)
 
-        self.drainage_check = QCheckBox("Adequate drainage & prompt firefighting (API 521 4.4.13.2.4.2)")
+        self.drainage_check = QCheckBox("Yeterli drenaj ve itfaiye mudahalesi (API 521 4.4.13.2.4.2)")
         self.drainage_check.setChecked(False)
         self.drainage_check.setToolTip(
-            "Unchecked uses the 34,500 coefficient (no credit for drainage/firefighting); "
-            "checked uses 21,000."
+            "Isaretli degilse 34,500 katsayisi (drenaj/itfaiye kredisi yok); "
+            "isaretlenirse 21,000 katsayisi kullanilir."
         )
-        form_layout.addRow("", self.drainage_check)
 
-        input_group.setLayout(form_layout)
+        grid.addWidget(QLabel("Islak Alan (Wetted Area):"), 0, 0)
+        grid.addLayout(area_layout, 0, 1)
+        grid.addWidget(QLabel("Buharlasma Gizli Isisi (hfg):"), 0, 2)
+        grid.addLayout(hvap_layout, 0, 3)
+
+        grid.addWidget(QLabel("Tahliye Basinci (P1):"), 1, 0)
+        grid.addLayout(p1_layout, 1, 1)
+        grid.addWidget(QLabel("Karsi Basinc (P2):"), 1, 2)
+        grid.addLayout(p2_layout, 1, 3)
+
+        grid.addWidget(QLabel("Gaz Sicakligi (°R):"), 2, 0)
+        grid.addWidget(self.t_input, 2, 1)
+        grid.addWidget(QLabel("Sikistirilabilirlik (Z):"), 2, 2)
+        grid.addWidget(self.z_input, 2, 3)
+
+        grid.addWidget(QLabel("Molekul Agirligi (MW):"), 3, 0)
+        grid.addWidget(self.mw_input, 3, 1)
+        grid.addWidget(QLabel("Ozguel Isi Orani (k):"), 3, 2)
+        grid.addWidget(self.k_input, 3, 3)
+
+        grid.addWidget(QLabel("Cevre Faktoru (F):"), 4, 0)
+        grid.addWidget(self.f_input, 4, 1)
+        grid.addWidget(QLabel("Vana Tipi:"), 4, 2)
+        grid.addWidget(self.valve_type_combo, 4, 3)
+
+        grid.addWidget(self.drainage_check, 5, 0, 1, 4)
+
+        input_group.setLayout(grid)
         self.main_layout.insertWidget(0, input_group)
 
     def _area_row(self):
@@ -133,10 +167,7 @@ class FireWettedTab(BaseCalcTab):
             self.progress.setVisible(True)
             self.res_area.setText("Calculating...")
 
-            self.worker = FireWettedWorker(inputs)
-            self.worker.finished.connect(self.on_calc_success)
-            self.worker.error.connect(self.on_calc_error)
-            self.worker.start()
+            self._start_worker(FireWettedWorker(inputs))
         except ValueError:
             QMessageBox.warning(self, "Input Error", "Please enter valid numerical values.")
         except Exception as e:
@@ -146,39 +177,50 @@ class FireWettedTab(BaseCalcTab):
 
 class FireUnwettedTab(BaseCalcTab):
     def __init__(self):
-        super().__init__("Fire (Unwetted)", calc_button_color="#d35400")
+        super().__init__("Fire (Unwetted)", calc_button_color="#1E3A5F")
+
+    def _context_hint(self):
+        return (
+            "API 521 §4.4.13.2.4 Eq. 9-11 (Kuru / Islanmayan Yangin): Sadece gaz fazli kaplar icin "
+            "F' faktorunu C(k) ve duvar sicakligi Tw ile hesaplar (minimum F' >= 0.01 USC)."
+        )
 
     def _area_row(self):
         return 1
 
     def init_inputs(self):
-        input_group = QGroupBox("Inputs (Fire Unwetted)")
+        input_group = QGroupBox("Girdiler (Kuru Yangin Senaryosu - API 521)")
         form_layout = QFormLayout()
 
         area_layout = QHBoxLayout()
         self.area_input = QLineEdit("44.177")
+        attach_numeric_validator(self.area_input, 1e-4, 1e8, allow_zero=False, tip="Yangina maruz kalan toplam dis yuzey alani")
         self.area_unit = QComboBox()
         self.area_unit.addItems(["sq.ft", "m2"])
         area_layout.addWidget(self.area_input)
         area_layout.addWidget(self.area_unit)
-        form_layout.addRow("Exposed Area:", area_layout)
+        form_layout.addRow("Maruz Kalan Alan (A):", area_layout)
 
         p1_layout = QHBoxLayout()
         self.p1_input = QLineEdit("16.94")
+        attach_numeric_validator(self.p1_input, 0.01, 1e6, allow_zero=False, tip="Tahliye basinci P1")
         self.p1_unit = QComboBox()
         self.p1_unit.addItems(["barg", "psia"])
         p1_layout.addWidget(self.p1_input)
         p1_layout.addWidget(self.p1_unit)
-        form_layout.addRow("Relieving Pressure (P1):", p1_layout)
+        form_layout.addRow("Tahliye Basinci (P1):", p1_layout)
 
         self.tgas_input = QLineEdit("564.67")
-        form_layout.addRow("Gas Temp (°R):", self.tgas_input)
+        attach_numeric_validator(self.tgas_input, 1.0, 5000.0, allow_zero=False, tip="Ic gaz sicakligi Tg (Rankine)")
+        form_layout.addRow("Gaz Sicakligi Tg (°R):", self.tgas_input)
 
         self.twall_input = QLineEdit("1560")
-        form_layout.addRow("Wall Temp (°R):", self.twall_input)
+        attach_numeric_validator(self.twall_input, 1.0, 5000.0, allow_zero=False, tip="Kap cidar sicakligi Tw (Karbon celik icin tipik 1100 F = 1560 R)")
+        form_layout.addRow("Duvar Sicakligi Tw (°R):", self.twall_input)
 
         self.k_input = QLineEdit("1.2")
-        form_layout.addRow("Spec. Heat Ratio (k):", self.k_input)
+        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozguel isi orani k = Cp/Cv")
+        form_layout.addRow("Ozguel Isi Orani (k):", self.k_input)
 
         input_group.setLayout(form_layout)
         self.main_layout.insertWidget(0, input_group)
@@ -222,10 +264,7 @@ class FireUnwettedTab(BaseCalcTab):
             self.progress.setVisible(True)
             self.res_area.setText("Calculating...")
 
-            self.worker = FireUnwettedWorker(inputs)
-            self.worker.finished.connect(self.on_calc_success)
-            self.worker.error.connect(self.on_calc_error)
-            self.worker.start()
+            self._start_worker(FireUnwettedWorker(inputs))
         except ValueError:
             QMessageBox.warning(self, "Input Error", "Please enter valid numerical values.")
         except Exception as e:
@@ -237,51 +276,78 @@ class ThermalExpansionTab(BaseCalcTab):
     def __init__(self):
         super().__init__("Thermal Expansion")
 
+    def _context_hint(self):
+        return (
+            "API 521 §4.4.12 Eq. 3 (Hidrolik Termal Genlesme): Kilitli hatta isi girisi H ve genlesme "
+            "katsayisi B ile gereken tahliye debisi Q ve sivi orifis alani hesaplanir."
+        )
+
     def init_inputs(self):
-        input_group = QGroupBox("Inputs (Hydraulic Expansion)")
-        form_layout = QFormLayout()
+        input_group = QGroupBox("Girdiler (Hidrolik Termal Genlesme - API 521)")
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
 
         h_layout = QHBoxLayout()
         self.h_input = QLineEdit("2100")
+        attach_numeric_validator(self.h_input, 1e-4, 1e10, allow_zero=False, tip="Sisteme giren toplam isi akisi H")
         self.h_unit = QComboBox()
         self.h_unit.addItems(["kW", "BTU/h", "kcal/h"])
         h_layout.addWidget(self.h_input)
         h_layout.addWidget(self.h_unit)
-        form_layout.addRow("Total Heat Transfer (H):", h_layout)
 
         self.b_input = QLineEdit("0.0005")
-        form_layout.addRow("Expansion Coeff (B) [1/°F]:", self.b_input)
+        attach_numeric_validator(self.b_input, 1e-6, 0.1, allow_zero=False, tip="Kubik termal genlesme katsayisi B (tipik hidrokarbon: 0.0004-0.0008 /F)")
 
         self.g_input = QLineEdit("0.85")
-        form_layout.addRow("Specific Gravity (G):", self.g_input)
+        attach_numeric_validator(self.g_input, 0.05, 20.0, allow_zero=False, tip="Sivinin ozgul agirligi G")
 
         self.c_input = QLineEdit("0.599")
-        form_layout.addRow("Specific Heat (C) [Btu/lb°F]:", self.c_input)
+        attach_numeric_validator(self.c_input, 0.01, 10.0, allow_zero=False, tip="Sivi ozgul isisi Cp (Btu/lb-F)")
 
         self.mu_input = QLineEdit("51.0")
-        form_layout.addRow("Viscosity (cP):", self.mu_input)
+        attach_numeric_validator(self.mu_input, 0.001, 1e7, allow_zero=False, tip="Viskozite (cP)")
 
         p1_layout = QHBoxLayout()
         self.p1_input = QLineEdit("16.94")
+        attach_numeric_validator(self.p1_input, 0.01, 1e6, allow_zero=False, tip="Tahliye basinci P1")
         self.p1_unit = QComboBox()
         self.p1_unit.addItems(["barg", "psia"])
         p1_layout.addWidget(self.p1_input)
         p1_layout.addWidget(self.p1_unit)
-        form_layout.addRow("Relieving Pressure (P1):", p1_layout)
 
         p2_layout = QHBoxLayout()
         self.p2_input = QLineEdit("0.5")
+        attach_numeric_validator(self.p2_input, 0.0, 1e6, allow_zero=True, tip="Karsi basinc P2")
         self.p2_unit = QComboBox()
         self.p2_unit.addItems(["barg", "psia"])
         p2_layout.addWidget(self.p2_input)
         p2_layout.addWidget(self.p2_unit)
-        form_layout.addRow("Back Pressure (P2):", p2_layout)
 
         self.valve_type_combo = QComboBox()
         self.valve_type_combo.addItems(["conventional", "balanced_bellows", "pilot"])
-        form_layout.addRow("Valve Type:", self.valve_type_combo)
 
-        input_group.setLayout(form_layout)
+        grid.addWidget(QLabel("Toplam Isi Aktarimi (H):"), 0, 0)
+        grid.addLayout(h_layout, 0, 1)
+        grid.addWidget(QLabel("Genlesme Katsayisi (B) [1/°F]:"), 0, 2)
+        grid.addWidget(self.b_input, 0, 3)
+
+        grid.addWidget(QLabel("Ozgul Agirlik (G):"), 1, 0)
+        grid.addWidget(self.g_input, 1, 1)
+        grid.addWidget(QLabel("Ozgul Isi (Cp) [Btu/lb°F]:"), 1, 2)
+        grid.addWidget(self.c_input, 1, 3)
+
+        grid.addWidget(QLabel("Viskozite (cP):"), 2, 0)
+        grid.addWidget(self.mu_input, 2, 1)
+        grid.addWidget(QLabel("Tahliye Basinci (P1):"), 2, 2)
+        grid.addLayout(p1_layout, 2, 3)
+
+        grid.addWidget(QLabel("Karsi Basinc (P2):"), 3, 0)
+        grid.addLayout(p2_layout, 3, 1)
+        grid.addWidget(QLabel("Vana Tipi:"), 3, 2)
+        grid.addWidget(self.valve_type_combo, 3, 3)
+
+        input_group.setLayout(grid)
         self.main_layout.insertWidget(0, input_group)
 
     def _area_row(self):
@@ -331,10 +397,7 @@ class ThermalExpansionTab(BaseCalcTab):
             self.progress.setVisible(True)
             self.res_area.setText("Calculating...")
 
-            self.worker = ThermalWorker(inputs)
-            self.worker.finished.connect(self.on_calc_success)
-            self.worker.error.connect(self.on_calc_error)
-            self.worker.start()
+            self._start_worker(ThermalWorker(inputs))
         except ValueError:
             QMessageBox.warning(self, "Input Error", "Please enter valid numerical values.")
         except Exception as e:

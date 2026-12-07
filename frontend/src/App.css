@@ -1,15 +1,30 @@
+:root {
+  --color-primary: #1E3A5F;
+  --color-primary-hover: #162D4A;
+  --color-bg: #F8FAFC;
+  --color-surface: #FFFFFF;
+  --color-muted-bg: #F1F5F9;
+  --color-border: #E4E7EB;
+  --color-text: #0F172A;
+  --color-muted: #475569;
+  --color-success: #059669;
+  --color-warning: #D97706;
+  --color-danger: #DC2626;
+}
+
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto',
-    'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans',
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto',
     'Helvetica Neue', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
+  font-family: 'JetBrains Mono', source-code-pro, Menlo, Monaco, Consolas,
+    'Courier New', monospace;
 }
 
 .psv-result-card {
@@ -17,5 +32,38 @@ code {
 }
 
 .psv-warning {
-  color: #b45309;
+  color: var(--color-warning);
+}
+
+.psv-empty-state {
+  background: var(--color-surface);
+  border: 1px dashed #CBD5E1;
+  border-radius: 6px;
+  padding: 28px 20px;
+  text-align: left;
+}
+
+.ant-card {
+  border-color: var(--color-border);
+  box-shadow: none;
+}
+
+.ant-statistic-content-value,
+.ant-table-cell {
+  font-variant-numeric: tabular-nums;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

@@ -1,11 +1,16 @@
 import streamlit as st
 import html
+import urllib.parse
 
 from core.liquid_relief import calculate_liquid_relief_area
 from core.gas_relief import calculate_gas_relief_area
 from core.two_phase import calculate_two_phase_area, calculate_omega_flashing
 from core.fire_scenarios import calculate_fire_wetted_load, calculate_fire_unwetted_area
 from core.thermal_expansion import calculate_thermal_expansion_load
+from core.valve_types import calculate_pilot_liquid_area, calculate_pilot_gas_area
+from core.constants import PRELIM_KD_LIQUID, PRELIM_KD_GAS
+from core.geometry_3d import build_psv_3d_mesh, export_stl_bytes
+from core.self_test import run_benchmark_suite
 from core.vendor_catalog import get_vendor_valves
 from core.unit_converter import (
     barg_to_psia, bara_to_psia, kg_h_to_lb_h, lb_h_to_kg_h,
@@ -14,7 +19,7 @@ from core.unit_converter import (
     kcal_kg_to_btu_lb
 )
 from core import __version_tag__
-from desktop.auth import check_login, must_change_password, change_password
+from desktop.auth import check_login, must_change_password, change_password, get_lockout_remaining
 
 
 
@@ -45,16 +50,11 @@ def render_vendor_table(valves):
             cells.append(f"<td>{html.escape(str(value))}</td>")
 
         website = str(valve.get("website", "")).strip()
-        manufacturer = str(valve.get("manufacturer", "üretici")).strip() or "üretici"
-        if website:
-            confirm_message = html.escape(
-                f"{manufacturer} üreticisinin sayfasını açmak istiyor musunuz?",
-                quote=True,
-            )
+        parsed_url = urllib.parse.urlparse(website) if website else None
+        if parsed_url and parsed_url.scheme in ("http", "https") and parsed_url.netloc:
             link = (
                 f'<a href="{html.escape(website, quote=True)}" target="_blank" '
-                f'rel="noopener noreferrer" '
-                f'onclick="return confirm(&quot;{confirm_message}&quot;);">Sayfayı aç</a>'
+                f'rel="noopener noreferrer">Sayfayi ac</a>'
             )
         else:
             link = '<span class="muted">Web sitesi yok</span>'
@@ -100,21 +100,83 @@ def render_vendor_table(valves):
     st.markdown(table_html, unsafe_allow_html=True)
 
 
+def render_stl_download(letter, valve_type="conventional"):
+    """Offer parametric 3D STL CAD download for valid API 526 orifice letters."""
+    clean_letter = str(letter or "").strip()
+    if len(clean_letter) <= 2 and clean_letter not in ("", "-"):
+        stl_bytes = export_stl_bytes(build_psv_3d_mesh(clean_letter, valve_type=valve_type))
+        st.download_button(
+            label=f"3D STL Indir (Orifis {clean_letter})",
+            data=stl_bytes,
+            file_name=f"PSV_{clean_letter}_{valve_type}.stl",
+            mime="application/octet-stream",
+        )
+
+
 def display_results(res, area_key='Required_Area_Final_sqin'):
     st.markdown("### Sonuçlar")
+
+    # Check for engineering warnings
+    warnings = []
+    if res.get('Orifice_Iteration_Converged') is False:
+        warnings.append(
+            "Viskoz sivi orifis secimi maksimum iterasyonda yakinsamadi "
+            "(orifis boyutlari arasinda salinim olustu). Muhendislik incelemesi gereklidir."
+        )
+    if res.get('Re_Below_80'):
+        warnings.append(
+            "Reynolds sayisi < 80; API 520 Eq 34 gecerlilik siniri asildi."
+        )
+    raw_warnings = res.get('Warnings')
+    if isinstance(raw_warnings, list):
+        for w in raw_warnings:
+            warnings.append(str(w))
+
+    for warn_msg in warnings:
+        st.warning(f"UYARI: {warn_msg}")
+
+    letter = res.get('Selected_Orifice_Letter', '-')
+    if "Multiple" in str(letter):
+        st.error("DIKKAT: 'T' Orifisini asti! Lutfen Paralel Vana Sayisini artirin.")
+
     res_col1, res_col2, res_col3 = st.columns(3)
     req_area = res.get(area_key, res.get('Required_Area_sqin', 0))
     res_col1.metric("Gerekli Alan (sq.inch)", f"{req_area:.4f}")
-    letter = res.get('Selected_Orifice_Letter', '-')
     sel_area = res.get('Selected_Orifice_Area_sqin', 0)
     if isinstance(sel_area, (int, float)):
         res_col2.metric("Seçilen Orifis", f"{letter} ({sel_area:.4f} sq.in)")
     else:
         res_col2.metric("Seçilen Orifis", letter)
+
+    loading = res.get('Orifice_Loading_Pct')
+    if isinstance(loading, (int, float)):
+        res_col3.metric("Orifis Yükü (Loading)", f"%{loading:.1f}")
+    elif 'Reynolds_Number' in res and isinstance(res['Reynolds_Number'], (int, float)):
+        res_col3.metric("Reynolds Sayısı (Re)", f"{res['Reynolds_Number']:.1f}")
+
     return letter
 
 
 st.set_page_config(page_title=f"PSV Sizing Suite {__version_tag__}", layout="wide")
+st.markdown(
+    """
+    <style>
+      .stApp { background-color: #F8FAFC; color: #0F172A; }
+      section[data-testid="stSidebar"] { background-color: #FFFFFF; border-right: 1px solid #E2E8F0; }
+      div.stButton > button[kind="primary"] {
+        background-color: #1E3A5F; border-color: #1E3A5F; color: #FFFFFF; font-weight: 600;
+      }
+      div.stButton > button[kind="primary"]:hover {
+        background-color: #162D4A; border-color: #162D4A;
+      }
+      div[data-testid="stMetric"] {
+        background-color: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 6px; padding: 10px 14px;
+        font-variant-numeric: tabular-nums;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
@@ -132,7 +194,11 @@ if not st.session_state.authenticated:
                 st.session_state.force_change = must_change_password(username)
                 st.rerun()
             else:
-                st.error("Hatali kullanici adi veya sifre!")
+                remaining = get_lockout_remaining(username)
+                if remaining > 0:
+                    st.error(f"Hesap gecici olarak kilitlendi. {remaining} saniye sonra tekrar deneyin.")
+                else:
+                    st.error("Hatali kullanici adi veya sifre!")
     st.stop()
 
 if st.session_state.get("force_change", False):
@@ -168,8 +234,17 @@ page = st.sidebar.radio("Modül Seçimi", [
     "4. Fire Wetted (Yangın Islak Yüzey)",
     "5. Fire Unwetted (Yangın Kuru Yüzey)",
     "6. Thermal Expansion (Termal Genleşme)",
+    "7. Otomatik Dogrulama (Self-Test)",
     "Hakkında"
 ])
+
+with st.sidebar.expander("API 520 / 521 Hizli Referans", expanded=False):
+    st.caption(
+        "• On Kd: Gaz=0.975, Sivi=0.65, Iki-Faz=0.85\n"
+        "• Overpressure: Tek vana %10, Coklu %16, Yangin %21\n"
+        "• Giris hatti kaybi <= %3 Pset (API 520 Part II)\n"
+        "• Cevre faktoru F: 1.0 ciplak, 0.3 yalitimli"
+    )
 
 st.title(page)
 
@@ -192,6 +267,8 @@ if page == "1. Liquid Relief (Sıvı Tahliye)":
         else:
             p1_psia = st.number_input("Relieving Pressure P1 (psia)", value=52.8, format="%.2f")
 
+        valve_type = st.selectbox("Valve Type", ["conventional", "balanced_bellows", "pilot"])
+
     with col2:
         p2_unit = st.selectbox("P2 Unit", ["psia", "barg"])
         if p2_unit == "barg":
@@ -200,16 +277,29 @@ if page == "1. Liquid Relief (Sıvı Tahliye)":
         else:
             p2_psia = st.number_input("Back Pressure P2 (psia)", value=1.0, format="%.2f")
 
-        g = st.number_input("Specific Gravity (G)", value=1.1, format="%.2f")
-        mu_cp = st.number_input("Viscosity (cP)", value=1.0, format="%.2f")
+        g = st.number_input("Specific Gravity (G)", value=1.1, format="%.2f", help="Su=1.0; hafif hidrokarbonlar 0.5-0.8")
+        mu_cp = st.number_input("Viscosity (cP)", value=1.0, format="%.2f", help=">100 cP icin Eq. 34 Kv duzeltmesi uygulanir")
         num_valves = st.number_input("Number of Parallel Valves", min_value=1, value=1, step=1)
+        kc_check = st.checkbox("Rupture Disk Upstream (Kc = 0.9)")
+        kc = 0.9 if kc_check else 1.0
 
     if st.button("HESAPLA", type="primary"):
         try:
-            res = calculate_liquid_relief_area(q_gpm, p1_psia, p2_psia, g, mu_cp, num_valves=num_valves)
+            if valve_type == "pilot":
+                res = calculate_pilot_liquid_area(
+                    q_gpm=q_gpm, p1_psia=p1_psia, p2_psia=p2_psia,
+                    g=g, mu_cp=mu_cp, kc=kc, num_valves=num_valves
+                )
+            else:
+                res = calculate_liquid_relief_area(
+                    q_gpm=q_gpm, p1_psia=p1_psia, p2_psia=p2_psia,
+                    g=g, mu_cp=mu_cp, num_valves=num_valves,
+                    valve_type=valve_type, kc=kc, kd=PRELIM_KD_LIQUID
+                )
             letter = display_results(res)
+            render_stl_download(letter, valve_type=valve_type)
             st.markdown("### Uygun Ticari Vanalar (Vendor DB)")
-            valves = get_vendor_valves(letter)
+            valves = get_vendor_valves(letter, valve_type=valve_type, service="liquid")
             if valves:
                 render_vendor_table(valves)
             else:
@@ -254,15 +344,29 @@ elif page == "2. Gas/Vapor Relief (Gaz Tahliye)":
         z = st.number_input("Compressibility (Z)", value=0.85, format="%.3f")
         mw = st.number_input("Molecular Weight (MW)", value=21.0, format="%.1f")
         k = st.number_input("Specific Heat Ratio (k)", value=1.3, format="%.2f")
+        gas_valve_type = st.selectbox("Valve Type", ["conventional", "balanced_bellows", "pilot"], key="gas_vt")
+        gas_kc_check = st.checkbox("Rupture Disk Upstream (Kc = 0.9)", key="gas_kc")
+        gas_kc = 0.9 if gas_kc_check else 1.0
         num_valves = st.number_input("Number of Parallel Valves", min_value=1, value=1, step=1, key="gas_nv")
 
     if st.button("HESAPLA", type="primary"):
         try:
-            res = calculate_gas_relief_area(w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k, num_valves=num_valves)
+            if gas_valve_type == "pilot":
+                res = calculate_pilot_gas_area(
+                    w_lb_h=w_lb_h, p1_psia=p1_psia, p2_psia=p2_psia,
+                    t_rankine=t_rankine, z=z, mw=mw, k=k,
+                    kc=gas_kc, num_valves=num_valves,
+                )
+            else:
+                res = calculate_gas_relief_area(
+                    w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k,
+                    kd=PRELIM_KD_GAS, kc=gas_kc, num_valves=num_valves,
+                )
             letter = display_results(res, 'Required_Area_sqin')
+            render_stl_download(letter, valve_type=gas_valve_type)
             st.info(f"Akış Rejimi: {res['Flow_Type']}")
             st.markdown("### Uygun Ticari Vanalar (Vendor DB)")
-            valves = get_vendor_valves(letter)
+            valves = get_vendor_valves(letter, valve_type=gas_valve_type)
             if valves:
                 render_vendor_table(valves)
             else:
@@ -319,6 +423,7 @@ elif page == "3. Two-Phase Flashing (İki Fazlı)":
             omega = calculate_omega_flashing(v0, v9)
             res = calculate_two_phase_area(w_lb_h, p0_psia, p_back, v0, omega, kd, num_valves=num_valves)
             letter = display_results(res, 'Required_Area_sqin')
+            render_stl_download(letter)
             st.info(f"Omega (w): {res['Omega']:.3f} | Akış: {res['Flow_Type']}")
             st.markdown("### Uygun Ticari Vanalar (Vendor DB)")
             valves = get_vendor_valves(letter)
@@ -382,6 +487,7 @@ elif page == "4. Fire Wetted (Yangın Islak Yüzey)":
                                                          adequate_drainage=adequate_drainage)
             res = calculate_gas_relief_area(w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k)
             letter = display_results(res, 'Required_Area_sqin')
+            render_stl_download(letter)
             st.metric("Heat Absorption (Btu/h)", f"{q_btu_h:.2f}")
             st.metric("Relief Load (lb/h)", f"{w_lb_h:.2f}")
             st.markdown("### Uygun Ticari Vanalar (Vendor DB)")
@@ -427,6 +533,7 @@ elif page == "5. Fire Unwetted (Yangın Kuru Yüzey)":
             r1.metric("F' Factor", f"{f_prime:.5f}")
             r2.metric("Gerekli Alan (sq.inch)", f"{a_req:.4f}")
             r3.metric("Seçilen Orifis", f"{letter} ({sel_area} sq.in)")
+            render_stl_download(letter)
             st.markdown("### Uygun Ticari Vanalar (Vendor DB)")
             valves = get_vendor_valves(letter)
             if valves:
@@ -471,21 +578,43 @@ elif page == "6. Thermal Expansion (Termal Genleşme)":
             p2_psia = barg_to_psia(p2_barg)
         else:
             p2_psia = st.number_input("Back Pressure P2 (psia)", value=1.0, format="%.2f")
+        te_valve_type = st.selectbox("Valve Type", ["conventional", "balanced_bellows", "pilot"], key="te_vt")
+        te_kc_check = st.checkbox("Rupture Disk Upstream (Kc = 0.9)", key="te_kc")
+        te_kc = 0.9 if te_kc_check else 1.0
 
     if st.button("HESAPLA", type="primary"):
         try:
             q_gpm = calculate_thermal_expansion_load(b, h, g, c)
             st.metric("Relief Load (US GPM)", f"{q_gpm:.3f}")
-            res = calculate_liquid_relief_area(q_gpm, p1_psia, p2_psia, g, mu_cp)
+            if te_valve_type == "pilot":
+                res = calculate_pilot_liquid_area(q_gpm, p1_psia, p2_psia, g, mu_cp, kc=te_kc)
+            else:
+                res = calculate_liquid_relief_area(
+                    q_gpm, p1_psia, p2_psia, g, mu_cp,
+                    valve_type=te_valve_type, kc=te_kc, kd=PRELIM_KD_LIQUID,
+                )
             letter = display_results(res)
+            render_stl_download(letter, valve_type=te_valve_type)
             st.markdown("### Uygun Ticari Vanalar (Vendor DB)")
-            valves = get_vendor_valves(letter)
+            valves = get_vendor_valves(letter, valve_type=te_valve_type, service="liquid")
             if valves:
                 render_vendor_table(valves)
             else:
                 st.info("Bu orifis için veritabanında ticari vana bulunamadı.")
         except Exception as e:
             st.error(f"Hesaplama hatası: {e}")
+
+elif page == "7. Otomatik Dogrulama (Self-Test)":
+    st.markdown("### API 520 / API 521 IQ/OQ Benchmark Suite")
+    if st.button("Dogrulamayi Calistir (Run Self-Test)", type="primary"):
+        report = run_benchmark_suite()
+        if report["all_passed"]:
+            st.success(f"DOGRULAMA BASARILI: {report['passed']}/{report['total']} benchmark gecti.")
+        else:
+            st.error(f"DOGRULAMA BASARISIZ: {report['passed']}/{report['total']} gecti.")
+        st.dataframe(report["cases"], use_container_width=True)
+    else:
+        st.info("Tum API 520/521 analitik benchmark senaryolarini calistirmak icin butona basin.")
 
 else:
     st.markdown("### Hakkında")

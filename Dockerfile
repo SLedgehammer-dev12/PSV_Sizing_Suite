@@ -2,19 +2,30 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PSV_API_HOST=0.0.0.0
+    PSV_API_HOST=0.0.0.0 \
+    PSV_AUTH_FILE=/data/auth.json
 
 WORKDIR /app
 
+COPY requirements.txt ./
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc g++ \
-    && rm -rf /var/lib/apt/lists/*
+    && pip install --no-cache-dir --upgrade pip \
+    && grep -viE '^(pyqt5|pytest|matplotlib)' requirements.txt > /tmp/req-server.txt \
+    && pip install --no-cache-dir -r /tmp/req-server.txt \
+    && rm -f /tmp/req-server.txt \
+    && apt-get purge -y --auto-remove gcc g++ \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --shell /bin/sh appuser
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+COPY core/ ./core/
+COPY api/ ./api/
+COPY desktop/__init__.py desktop/auth.py ./desktop/
+COPY vendor_data/ ./vendor_data/
+COPY web_app.py ./
 
-COPY . .
+RUN mkdir -p /data && chown appuser:appuser /data && chmod 700 /data && chown -R appuser:appuser /app
+USER appuser
 
 EXPOSE 8501
 

@@ -1,14 +1,22 @@
 import React, { useState } from 'react';
 import {
-  Card, Form, InputNumber, Button, Row, Col, Statistic, Alert, message,
+  Card, Form, InputNumber, Button, Row, Col, Statistic, Alert, Table, Divider, Space, message,
 } from 'antd';
-import { calculateTwoPhase, getValves } from '../api';
+import { calculateTwoPhase, getValvesSafe, downloadGeometry3D } from '../api';
 
 function TwoPhaseForm() {
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [valves, setValves] = useState([]);
+
+  const valveColumns = [
+    { title: 'Manufacturer', dataIndex: 'manufacturer', key: 'manufacturer' },
+    { title: 'Series', dataIndex: 'series', key: 'series' },
+    { title: 'Model', dataIndex: 'model_code', key: 'model_code' },
+    { title: 'Design', dataIndex: 'design_type', key: 'design_type' },
+    { title: 'Area (mm²)', dataIndex: 'actual_area_mm2', key: 'actual_area_mm2' },
+  ];
 
   const onFinish = async (values) => {
     setLoading(true);
@@ -23,7 +31,7 @@ function TwoPhaseForm() {
         num_valves: values.num_valves || 1,
       });
       setResult(res);
-      const v = await getValves(res.Selected_Orifice_Letter);
+      const v = await getValvesSafe(res.Selected_Orifice_Letter);
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
@@ -59,12 +67,12 @@ function TwoPhaseForm() {
             </Row>
             <Row gutter={12}>
               <Col span={12}>
-                <Form.Item name="v0_ft3_lb" label="v0 (ft3/lb)" rules={[{ required: true }]}>
+                <Form.Item name="v0_ft3_lb" label="v0 (ft3/lb)" tooltip="Specific volume at relieving inlet P0" rules={[{ required: true }]}>
                   <InputNumber min={0.0001} step={0.0001} style={{ width: '100%' }} />
                 </Form.Item>
               </Col>
               <Col span={12}>
-                <Form.Item name="v9_ft3_lb" label="v9 (ft3/lb)" rules={[{ required: true }]}>
+                <Form.Item name="v9_ft3_lb" label="v9 (ft3/lb)" tooltip="Isentropic flash specific volume at 0.90 × P0 (v9 >= v0)" rules={[{ required: true }]}>
                   <InputNumber min={0.0001} step={0.0001} style={{ width: '100%' }} />
                 </Form.Item>
               </Col>
@@ -83,28 +91,50 @@ function TwoPhaseForm() {
       </Col>
       <Col span={14}>
         {result && (
-          <Card title="Results" variant="outlined">
-            <Row gutter={16}>
-              <Col span={6}>
-                <Statistic title="Required Area" value={result.Required_Area_sqin} suffix="sq.in" precision={4} />
-              </Col>
-              <Col span={6}>
-                <Statistic title="Selected Orifice" value={result.Selected_Orifice_Letter}
-                  suffix={`(${result.Selected_Orifice_Area_sqin} sq.in)`} valueStyle={{ color: '#cf1322' }} />
-              </Col>
-              <Col span={6}>
-                <Statistic title="Omega (ω)" value={result.Omega} precision={4} />
-              </Col>
-              <Col span={6}>
-                <Statistic title="Mass Flux G" value={result.Mass_Flux_G_lb_s_ft2} precision={2} suffix="lb/s/ft²" />
-              </Col>
-            </Row>
-          </Card>
+          <>
+            <Card title="Results" variant="outlined" extra={
+              result.Selected_Orifice_Letter && result.Selected_Orifice_Letter.length <= 2 ? (
+                <Space>
+                  <Button size="small" onClick={() => downloadGeometry3D(result.Selected_Orifice_Letter, 'conventional', 'stl')}>3D STL</Button>
+                  <Button size="small" onClick={() => downloadGeometry3D(result.Selected_Orifice_Letter, 'conventional', 'obj')}>3D OBJ</Button>
+                </Space>
+              ) : null
+            }>
+              {String(result.Selected_Orifice_Letter || '').includes('Multiple') && (
+                <Alert message="Exceeds API 526 Orifice T — increase Parallel Valves." type="warning" showIcon style={{ marginBottom: 12 }} />
+              )}
+              <Row gutter={16}>
+                <Col span={6}>
+                  <Statistic title="Required Area" value={result.Required_Area_sqin} suffix="sq.in" precision={4} />
+                </Col>
+                <Col span={6}>
+                  <Statistic title="Selected Orifice" value={result.Selected_Orifice_Letter}
+                    suffix={`(${result.Selected_Orifice_Area_sqin} sq.in)`} valueStyle={{ color: '#cf1322' }} />
+                </Col>
+                <Col span={6}>
+                  <Statistic title="Omega (ω)" value={result.Omega} precision={4} />
+                </Col>
+                <Col span={6}>
+                  <Statistic title="Mass Flux G" value={result.Mass_Flux_G_lb_s_ft2} precision={2} suffix="lb/s/ft²" />
+                </Col>
+              </Row>
+            </Card>
+            <Divider />
+            <Card title={`Vendor Valves (${valves.length} found)`} variant="outlined">
+              <Table dataSource={valves} columns={valveColumns} rowKey={(r, i) => `${r.model_code}-${i}`}
+                size="small" pagination={{ pageSize: 5 }} />
+            </Card>
+          </>
         )}
         {!result && (
-          <Card>
-            <Alert message="Enter inputs and click CALCULATE" type="info" showIcon />
-          </Card>
+          <div className="psv-empty-state">
+            <Alert
+              message="Awaiting Calculation — API 520 Part I Annex C Two-Phase Omega"
+              description="Enter inlet specific volume (v0) and 90%-pressure flash volume (v9) to compute Omega, choking ratio hc, and required orifice area."
+              type="info"
+              showIcon
+            />
+          </div>
         )}
       </Col>
     </Row>

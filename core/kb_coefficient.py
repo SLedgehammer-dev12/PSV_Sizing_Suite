@@ -70,10 +70,10 @@ def get_backpressure_percent(back_pressure_psia, set_pressure_psig, atm_psia=14.
     return (bp_gauge / set_pressure_psig) * 100.0
 
 
-def check_backpressure_limit(bp_pct, valve_type="conventional"):
+def check_backpressure_limit(bp_pct, valve_type="conventional", overpressure_pct=None):
     """
     Check whether the back pressure is within the recommended operating
-    limit for the valve type (API 520 Part I 5.3.3.2).
+    limit for the valve type (API 520 Part I 5.3.3.1.2 / 5.3.3.2).
 
     Returns (passes: bool, message: str).
     """
@@ -81,8 +81,9 @@ def check_backpressure_limit(bp_pct, valve_type="conventional"):
         if bp_pct > 50.0:
             return (False, f"Back pressure {bp_pct:.1f}% exceeds the 50% limit for balanced bellows valves (API 520 Part I 5.3.3.2.3). Consult the manufacturer.")
     elif valve_type == "conventional":
-        if bp_pct > 50.0:
-            return (False, f"Back pressure {bp_pct:.1f}% exceeds the ~50% limit for conventional valves — flow becomes subcritical; consult the manufacturer (API 520 Part I 5.3.3.2.4).")
+        limit_pct = overpressure_pct if overpressure_pct is not None else 50.0
+        if bp_pct > limit_pct:
+            return (False, f"Back pressure {bp_pct:.1f}% exceeds the {limit_pct:.1f}% limit for conventional valves (API 520 Part I 5.3.3.1.2 / 5.3.3.2.4); consult the manufacturer.")
     elif valve_type == "pilot":
         if bp_pct > 50.0:
             return (True, f"Back pressure {bp_pct:.1f}% is high for a pilot-operated valve — verify the pilot and outlet piping with the manufacturer (API 520 Part I 5.3.4.3).")

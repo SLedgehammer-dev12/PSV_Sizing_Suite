@@ -6,7 +6,7 @@ Open Discharge System.
 
 Vapor discharge (5.8.2.1, Equation 1, USC units):
 
-    F = (W / 366) * sqrt( k * T / ((k - 1) * M) ) + A * P
+    F = (W / 366) * sqrt( k * T / ((k + 1) * M) ) + A * P
 
 where
     F   reaction force at the point of discharge [lbf]
@@ -65,8 +65,8 @@ def calculate_gas_reaction_force(
     """
     if w_lb_h <= 0:
         raise ValueError("Mass flow rate must be positive.")
-    if k <= 1.0:
-        raise ValueError("Specific heat ratio k must be greater than 1.0 for the reaction force equation.")
+    if k <= 0:
+        raise ValueError("Specific heat ratio k must be positive for the reaction force equation.")
     if mw <= 0:
         raise ValueError("MW must be positive.")
     if t_rankine <= 0:
@@ -75,7 +75,7 @@ def calculate_gas_reaction_force(
         raise ValueError("Outlet area must be positive.")
 
     momentum_term = (w_lb_h / REACTION_MOMENTUM_CONSTANT) * math.sqrt(
-        k * t_rankine / ((k - 1.0) * mw)
+        k * t_rankine / ((k + 1.0) * mw)
     )
     pressure_term = (outlet_pressure_psia - atmospheric_psia) * outlet_area_sqin
     if pressure_term < 0:

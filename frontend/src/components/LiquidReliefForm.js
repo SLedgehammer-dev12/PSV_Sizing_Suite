@@ -3,7 +3,7 @@ import {
   Card, Form, InputNumber, Button, Row, Col, Statistic,
   Table, Alert, Divider, Space, message,
 } from 'antd';
-import { calculateLiquidRelief, getValves } from '../api';
+import { calculateLiquidRelief, getValvesSafe, downloadGeometry3D } from '../api';
 
 function LiquidReliefForm() {
   const [form] = Form.useForm();
@@ -23,7 +23,7 @@ function LiquidReliefForm() {
         num_valves: values.num_valves || 1,
       });
       setResult(res);
-      const v = await getValves(res.Selected_Orifice_Letter);
+      const v = await getValvesSafe(res.Selected_Orifice_Letter, { service: 'liquid' });
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
@@ -57,10 +57,10 @@ function LiquidReliefForm() {
             <Form.Item name="p2_psia" label="Back Pressure P2 (psia)" rules={[{ required: true }]}>
               <InputNumber min={0} style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="g" label="Specific Gravity (G)" rules={[{ required: true }]}>
+            <Form.Item name="g" label="Specific Gravity (G)" tooltip="Water = 1.0; light hydrocarbons 0.5–0.85" rules={[{ required: true }]}>
               <InputNumber min={0.01} step={0.1} style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="mu_cp" label="Viscosity (cP)">
+            <Form.Item name="mu_cp" label="Viscosity (cP)" tooltip="Viscosities > 100 cP apply API 520 Eq. 34 iterative Kv correction">
               <InputNumber min={0.1} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="num_valves" label="Parallel Valves">
@@ -75,10 +75,20 @@ function LiquidReliefForm() {
       <Col span={14}>
         {result && (
           <>
-            <Card title="Results" variant="outlined">
+            <Card title="Results" variant="outlined" extra={
+              result.Selected_Orifice_Letter && result.Selected_Orifice_Letter.length <= 2 ? (
+                <Space>
+                  <Button size="small" onClick={() => downloadGeometry3D(result.Selected_Orifice_Letter, 'conventional', 'stl')}>3D STL</Button>
+                  <Button size="small" onClick={() => downloadGeometry3D(result.Selected_Orifice_Letter, 'conventional', 'obj')}>3D OBJ</Button>
+                </Space>
+              ) : null
+            }>
+              {String(result.Selected_Orifice_Letter || '').includes('Multiple') && (
+                <Alert message="Exceeds API 526 Orifice T — increase Parallel Valves." type="warning" showIcon style={{ marginBottom: 12 }} />
+              )}
               <Row gutter={16}>
                 <Col span={8}>
-                  <Statistic title="Required Area" value={result.Required_Area_Final_sqin} suffix="sq.in" precision={4} />
+                  <Statistic title="Required Area" value={result.Required_Area_Final_sqin ?? result.Required_Area_sqin} suffix="sq.in" precision={4} />
                 </Col>
                 <Col span={8}>
                   <Statistic title="Selected Orifice" value={`${result.Selected_Orifice_Letter}`}
@@ -97,9 +107,14 @@ function LiquidReliefForm() {
           </>
         )}
         {!result && (
-          <Card>
-            <Alert message="Enter inputs and click CALCULATE" type="info" showIcon />
-          </Card>
+          <div className="psv-empty-state">
+            <Alert
+              message="Awaiting Calculation — API 520 Part I §5.8 Liquid Relief"
+              description="Review operating pressure (P1), backpressure (P2), specific gravity (G), and viscosity (cP), then click CALCULATE to size the API 526 orifice and match certified liquid valves."
+              type="info"
+              showIcon
+            />
+          </div>
         )}
       </Col>
     </Row>

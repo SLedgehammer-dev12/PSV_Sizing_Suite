@@ -34,13 +34,13 @@ I_REF = 1e-12
 REF_SPEED_SOUND_M_S = 340.0
 
 
-def calculate_sonic_velocity_fps(k, mw, t_rankine):
-    """Speed of sound [ft/s] for an ideal gas at relieving conditions."""
+def calculate_sonic_velocity_fps(k, mw, t_rankine, z=1.0):
+    """Speed of sound [ft/s] for a gas at relieving conditions."""
     r_gas = R_UNIVERSAL / mw  # ft.lbf/(lbm.degR)
-    return math.sqrt(k * r_gas * t_rankine * GC)
+    return math.sqrt(k * z * r_gas * t_rankine * GC)
 
 
-def calculate_noise_level(w_lb_h, k, mw, t_rankine, distance_ft, num_valves=1, acoustic_efficiency=None):
+def calculate_noise_level(w_lb_h, k, mw, t_rankine, distance_ft, num_valves=1, acoustic_efficiency=None, z=1.0):
     """
     Estimate the sound pressure level [dB] at `distance_ft` from an
     atmospheric relief valve vent per API 521 §5.8.10.
@@ -55,6 +55,7 @@ def calculate_noise_level(w_lb_h, k, mw, t_rankine, distance_ft, num_valves=1, a
     num_valves : Number of parallel valves sharing the flow
     acoustic_efficiency : Optional acoustic conversion efficiency factor eta_a.
                           If None, calculated via API 521 / Lighthill correlation.
+    z : Compressibility factor (default 1.0)
 
     Returns
     -------
@@ -70,12 +71,14 @@ def calculate_noise_level(w_lb_h, k, mw, t_rankine, distance_ft, num_valves=1, a
         raise ValueError("Mass flow rate must be positive.")
     if distance_ft <= 0:
         raise ValueError("Distance must be positive.")
-    if k <= 0 or mw <= 0 or t_rankine <= 0:
-        raise ValueError("k, MW and temperature must be positive.")
+    if k <= 0 or mw <= 0 or t_rankine <= 0 or z <= 0:
+        raise ValueError("k, MW, temperature and Z must be positive.")
     if num_valves <= 0:
         raise ValueError("Number of valves must be positive.")
+    if acoustic_efficiency is not None and acoustic_efficiency <= 0:
+        raise ValueError("Acoustic efficiency must be positive.")
 
-    a_ft_s = calculate_sonic_velocity_fps(k, mw, t_rankine)
+    a_ft_s = calculate_sonic_velocity_fps(k, mw, t_rankine, z=z)
     a_m_s = a_ft_s * FT_TO_M
 
     w_lb_s = (w_lb_h / 3600.0) / max(num_valves, 1)
@@ -110,4 +113,6 @@ def calculate_noise_level(w_lb_h, k, mw, t_rankine, distance_ft, num_valves=1, a
         'Flow_per_Valve_lb_h': round(w_lb_h / max(num_valves, 1), 2),
         'Acoustic_Power_Watts': round(p_acoustic_total, 1),
         'Acoustic_Efficiency': round(eta_a, 6),
+        'Disclaimer': 'Screening estimate per API 521 §5.8.10 / Lighthill theory; '
+                      'not a substitute for a vendor acoustic study or a design criterion.',
     }

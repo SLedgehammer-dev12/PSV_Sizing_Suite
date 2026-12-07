@@ -5,6 +5,13 @@ import sys
 import hashlib
 import logging
 import time
+import tempfile
+from contextlib import contextmanager
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 try:
     import bcrypt
@@ -13,6 +20,9 @@ except ImportError:
     HAS_BCRYPT = False
 
 logger = logging.getLogger(__name__)
+
+MIN_PASSWORD_LENGTH = 8
+VALID_USERS = ("user", "admin")
 
 def get_base_path():
     if getattr(sys, 'frozen', False):
@@ -41,11 +51,17 @@ def verify_password(password, stored_hash):
     if not isinstance(stored_hash, str) or not stored_hash:
         return False
     if stored_hash.startswith("$pbkdf2$"):
-        _, _, salt, h = stored_hash.split("$", 3)
+        try:
+            _, _, salt, h = stored_hash.split("$", 3)
+        except ValueError:
+            return False
         dk = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 200000)
         return secrets.compare_digest(dk.hex(), h)
     elif stored_hash.startswith("$sha256$"):
-        _, _, salt, h = stored_hash.split("$", 3)
+        try:
+            _, _, salt, h = stored_hash.split("$", 3)
+        except ValueError:
+            return False
         recomputed = hashlib.sha256((salt + password).encode('utf-8')).hexdigest()
         return secrets.compare_digest(recomputed, h)
     elif HAS_BCRYPT:
@@ -71,9 +87,56 @@ def _default_auth_data():
         "version": 2
     }
 
+@contextmanager
+def _auth_lock():
+    auth_dir = os.path.dirname(AUTH_FILE) or "."
+    os.makedirs(auth_dir, exist_ok=True)
+    lock_path = f"{AUTH_FILE}.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        if os.name == 'nt':
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(" ")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
 def _write_auth_data(data):
-    with open(AUTH_FILE, 'w') as f:
-        json.dump(data, f)
+    auth_dir = os.path.dirname(AUTH_FILE) or "."
+    os.makedirs(auth_dir, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w', dir=auth_dir, prefix='.auth_', suffix='.tmp',
+            delete=False, encoding='utf-8'
+        ) as f:
+            tmp_path = f.name
+            if os.name != 'nt':
+                os.chmod(tmp_path, 0o600)
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, AUTH_FILE)
+        if os.name != 'nt':
+            os.chmod(AUTH_FILE, 0o600)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
 
 def _read_auth_data():
     with open(AUTH_FILE, 'r') as f:
@@ -105,86 +168,109 @@ def must_change_password(username):
 
 def set_password_changed(username):
     init_auth()
-    data = _read_auth_data()
-    data[f"{username}_must_change"] = False
-    _write_auth_data(data)
+    with _auth_lock():
+        data = _read_auth_data()
+        data[f"{username}_must_change"] = False
+        _write_auth_data(data)
 
 def init_auth():
     auth_dir = os.path.dirname(AUTH_FILE) or "."
     os.makedirs(auth_dir, exist_ok=True)
 
-    if not os.path.exists(AUTH_FILE):
-        _write_auth_data(_default_auth_data())
-        return
+    with _auth_lock():
+        if not os.path.exists(AUTH_FILE):
+            _write_auth_data(_default_auth_data())
+            return
 
-    try:
-        data = _read_auth_data()
-    except (json.JSONDecodeError, ValueError, OSError) as exc:
-        logger.warning("Could not read auth file (%s). Restoring defaults.", exc)
-        _quarantine_corrupt_file()
-        _write_auth_data(_default_auth_data())
-        return
+        try:
+            data = _read_auth_data()
+        except (json.JSONDecodeError, ValueError, OSError) as exc:
+            logger.warning("Could not read auth file (%s). Restoring defaults.", exc)
+            _quarantine_corrupt_file()
+            _write_auth_data(_default_auth_data())
+            return
 
-    changed = False
-    if "version" not in data or data["version"] < 2:
-        data["version"] = 2
-        if "user_hash" in data and not str(data["user_hash"]).startswith("$"):
-            data["user_hash"] = hash_password(DEFAULT_PASSWORD)
-            data["user_must_change"] = True
-        if "admin_hash" in data and not str(data["admin_hash"]).startswith("$"):
-            data["admin_hash"] = hash_password(DEFAULT_PASSWORD)
-            data["admin_must_change"] = True
-        changed = True
-    if "user_must_change" not in data:
-        data["user_must_change"] = _is_default_hash(data.get("user_hash"))
-        changed = True
-    if "admin_must_change" not in data:
-        data["admin_must_change"] = _is_default_hash(data.get("admin_hash"))
-        changed = True
-    if changed:
-        _write_auth_data(data)
+        changed = False
+        if "version" not in data or data["version"] < 2:
+            data["version"] = 2
+            if "user_hash" in data and not str(data["user_hash"]).startswith("$"):
+                data["user_hash"] = hash_password(DEFAULT_PASSWORD)
+                data["user_must_change"] = True
+            if "admin_hash" in data and not str(data["admin_hash"]).startswith("$"):
+                data["admin_hash"] = hash_password(DEFAULT_PASSWORD)
+                data["admin_must_change"] = True
+            changed = True
+        if "user_must_change" not in data:
+            data["user_must_change"] = _is_default_hash(data.get("user_hash"))
+            changed = True
+        if "admin_must_change" not in data:
+            data["admin_must_change"] = _is_default_hash(data.get("admin_hash"))
+            changed = True
+        if changed:
+            _write_auth_data(data)
 
 def check_login(username, password):
     init_auth()
-    data = _read_auth_data()
+    with _auth_lock():
+        data = _read_auth_data()
 
-    lockout_key = f"{username}_lockout_until"
-    if lockout_key in data:
-        lockout_until = data[lockout_key]
-        if time.time() < lockout_until:
+        lockout_key = f"{username}_lockout_until"
+        fail_key = f"{username}_failed_attempts"
+        expired_cleared = False
+        if lockout_key in data:
+            lockout_until = data[lockout_key]
+            if time.time() < lockout_until:
+                return False
+            data.pop(lockout_key, None)
+            data.pop(fail_key, None)
+            expired_cleared = True
+
+        failed = data.get(fail_key, 0)
+
+        pw_hash = data.get(f"{username}_hash")
+        if not pw_hash:
+            if expired_cleared:
+                _write_auth_data(data)
             return False
 
-    fail_key = f"{username}_failed_attempts"
-    failed = data.get(fail_key, 0)
-
-    pw_hash = data.get(f"{username}_hash")
-    if not pw_hash:
-        return False
-
-    if verify_password(password, pw_hash):
-        if fail_key in data:
-            data.pop(fail_key, None)
-            data.pop(lockout_key, None)
+        if verify_password(password, pw_hash):
+            changed = expired_cleared
+            if fail_key in data or lockout_key in data:
+                data.pop(fail_key, None)
+                data.pop(lockout_key, None)
+                changed = True
+            if pw_hash.startswith("$sha256$"):
+                data[f"{username}_hash"] = hash_password(password)
+                changed = True
+            if changed:
+                _write_auth_data(data)
+            return True
+        else:
+            failed += 1
+            data[fail_key] = failed
+            if failed >= MAX_FAILED_ATTEMPTS:
+                data[lockout_key] = time.time() + LOCKOUT_DURATION_SECONDS
             _write_auth_data(data)
-        return True
-    else:
-        failed += 1
-        data[fail_key] = failed
-        if failed >= MAX_FAILED_ATTEMPTS:
-            data[lockout_key] = time.time() + LOCKOUT_DURATION_SECONDS
-        _write_auth_data(data)
-        return False
+            return False
 
 def change_password(username, new_password):
+    if username not in VALID_USERS:
+        raise ValueError(f"Unknown user: {username!r}")
+    if not isinstance(new_password, str) or len(new_password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
+    if new_password == DEFAULT_PASSWORD:
+        raise ValueError("New password cannot be the default password.")
+
     init_auth()
-    data = _read_auth_data()
+    with _auth_lock():
+        data = _read_auth_data()
 
-    data[f"{username}_hash"] = hash_password(new_password)
-    data[f"{username}_must_change"] = False
-    data.pop(f"{username}_failed_attempts", None)
-    data.pop(f"{username}_lockout_until", None)
+        data[f"{username}_hash"] = hash_password(new_password)
+        data[f"{username}_must_change"] = False
+        data.pop(f"{username}_failed_attempts", None)
+        data.pop(f"{username}_lockout_until", None)
 
-    _write_auth_data(data)
+        _write_auth_data(data)
     return True
 
 def get_lockout_remaining(username):

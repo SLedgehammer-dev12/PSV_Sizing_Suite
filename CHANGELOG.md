@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — Termodinamik İyileştirme ve Hesaplama Doğruluğu
+
+### 🔧 Formülasyon tutarlılığı ve düzeltmeler
+- **Pilot gaz Kb:** Pilot subkritik daldaki `get_kb(..., "conventional")` araması kaldırıldı; pilot kapasite karşı basınçtan bağımsız sayıldığından Kb=1.0 varsayılır (açık mühendislik override'ı hariç). Subkritik F2 denklemi (API 520 Part I Eq 16) konvansiyonel dalla aynı doğrultuda Kb terimi içermez; engine provenance metni güncellendi.
+- **Viskoz sıvı orifis yakınsama denetimi:** `core/liquid_relief.py` ve `core/valve_types.py` (pilot sıvı) döngülerinde orifis seçim yakınsaması (`Orifice_Iteration_Converged`) izlenir. 10 iterasyonda salınan orifis boyutları için `core/engine.py` uyarısı üretilir ve doğrulama durumu `review-required` olarak etiketlenir.
+- **Subcooled flashing (Annex C.2.3):** `calculate_subcooled_flashing_area_usc` USC sarmalayıcısı eklendi; `ReliefCase(service="two_phase_subcooled")` motora bağlandı.
+- **Boru değerlendirmesi:** `pipe_id_in` verildiğinde giriş %3 / çıkış %10 kuralları (API 520-II §7.3) hesaplanıp uyarılara işlenir.
+
+### 🖥️ Masaüstü ve Web Arayüz İyileştirmeleri (PyQt5, Streamlit & React)
+- **Yeni Mühendislik Araçları ve Kalıcı Proje DB:** API 520 Annex B Doğrudan Sayısal Entegrasyon (`core/direct_integration.py`), Fanno sıkıştırılabilir boru kaybı ve %3 giriş kuralı (`core/piping.py`, `desktop/piping_window.py`), SQLite proje/revizyon veritabanı (`core/storage.py`, `desktop/db_window.py`), etkileşimli 3D STL/OBJ PSV görüntüleyici (`core/geometry_3d.py`, `desktop/viewer_3d.py`), otomatik 14 benchmark IQ/OQ doğrulama modülü (`core/self_test.py`, `desktop/self_test_window.py`) ve anlık birim dönüştürücü (`core/units.py`, `desktop/unit_converter_window.py`) eklendi.
+- **Ergonomi ve Görsel Bütünlük:** PyQt5 tüm sekmeler (2 sütunlu kompakt grid düzeni, orifis doluluk göstergeleri, mnemonik/kırpılma temizliği, güvenli `_start_worker` `QThread` yaşam döngüsü), Streamlit ve React Ant Design arayüzleri tutarlı Swiss Industrial tasarım sistemine geçirildi.
+- **Güvenlik ve FastAPI Sertleştirmesi:** Non-loopback API bind için fail-closed `PSV_API_KEY` zorunluluğu, SQLite CRUD uç noktaları için önbellekli bağlantı ve Pydantic `allow_inf_nan=False`/uzunluk sınırları, `Dockerfile` kalıcı auth dizini ve CI en düşük yetki izinleri uygulandı.
+
+### 🧪 Test
+- Unit + API + E2E (PyQt5 offscreen, FastAPI, Streamlit, React kontratları ve çapraz birim matrisi) kapsamıyla toplam **272 test (272/272 geçiş)** doğrulandı.
+
 ## v2.4.0 — Standart Doğrulama Turu, Birleşik Motor ve Güvenlik Sertleştirmesi
 
 ### 🔴 Kritik hesap düzeltmeleri (kontrollü standart metinleriyle doğrulandı)

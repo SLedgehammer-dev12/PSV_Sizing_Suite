@@ -6,17 +6,18 @@ API 520 Part II limits:
 - Outlet (tail) piping: ΔP ≤ 10% of gauge set pressure (variable back pressure)
 """
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from .constants import R_PSIA_FT3_LBMOL_R
+from .validation import validate_piping_inputs, validate_non_negative, validate_positive, ValidationError
 
-# Speed of sound in ideal gas: a = sqrt(k * R * T * g_c)
+# Speed of sound in gas: a = sqrt(k * Z * R * T * g_c / MW)
 # g_c = 32.174 lbm·ft/(lbf·s²)
 GC = 32.174
 R_UNIVERSAL = 1545.0  # ft·lbf/(lbmol·°R)
 
-# Sonic velocity in gas at given conditions
-def calculate_sonic_velocity(k: float, mw: float, t_rankine: float) -> float:
+def calculate_sonic_velocity(k: float, mw: float, t_rankine: float, z: float = 1.0) -> float:
     r_gas = R_UNIVERSAL / mw
-    return math.sqrt(k * r_gas * t_rankine * GC)
+    return math.sqrt(k * z * r_gas * t_rankine * GC)
 
 
 def calculate_mach_number(
@@ -24,8 +25,9 @@ def calculate_mach_number(
     k: float,
     mw: float,
     t_rankine: float,
+    z: float = 1.0,
 ) -> float:
-    sonic = calculate_sonic_velocity(k, mw, t_rankine)
+    sonic = calculate_sonic_velocity(k, mw, t_rankine, z=z)
     return velocity_fps / sonic if sonic > 0 else 0.0
 
 # Darcy friction factor for turbulent flow (Colebrook-White)
@@ -71,6 +73,7 @@ def calculate_inlet_pressure_drop(
     gate_valves: int = 0,
     roughness_in: float = 0.00015,
     flow_rate_lb_h: Optional[float] = None,
+    entrance_k: float = 0.0,
 ) -> Dict[str, float]:
     """
     Calculate inlet line pressure drop per API 520 Part II.
@@ -87,11 +90,17 @@ def calculate_inlet_pressure_drop(
     gate_valves : Number of fully open gate valves
     roughness_in : Pipe wall roughness (inches, default 0.00015 for steel)
     flow_rate_lb_h : Mass flow rate (lb/h) - optional, used for gas/two-phase
+    entrance_k : Pipe entrance loss coefficient (e.g. 0.5 sharp, 0.25 rounded)
     
     Returns
     -------
     dict with keys: delta_p_psi, velocity_fps, reynolds, friction_factor
     """
+    validate_piping_inputs(
+        fluid_density_lb_ft3, viscosity_cp, pipe_id_in, pipe_length_ft,
+        fittings_90deg, fittings_45deg, gate_valves, roughness_in,
+    )
+    validate_non_negative(entrance_k, "Entrance Loss Coefficient (K_ent)")
     pipe_area_ft2 = math.pi * (pipe_id_in / 24.0) ** 2
     
     # Calculate volumetric flow rate in CFS
@@ -126,10 +135,14 @@ def calculate_inlet_pressure_drop(
     equiv_length_ft += fittings_45deg * 16.0 * pipe_id_in / 12.0
     equiv_length_ft += gate_valves * 8.0 * pipe_id_in / 12.0
     
-    # Darcy-Weisbach
+    # Darcy-Weisbach + optional pipe entrance loss
     delta_p_psi = (
         f * equiv_length_ft * fluid_density_lb_ft3 * velocity_fps ** 2
-    ) / (2.0 * 32.174 * pipe_id_ft * 144.0)
+    ) / (2.0 * GC * pipe_id_ft * 144.0)
+    if entrance_k > 0:
+        delta_p_psi += (
+            entrance_k * fluid_density_lb_ft3 * velocity_fps ** 2
+        ) / (2.0 * GC * 144.0)
     
     return {
         "delta_p_psi": delta_p_psi,
@@ -143,9 +156,10 @@ def calculate_inlet_pressure_drop(
 
 
 def check_mach_limit(mach: float, limit: float = 0.7) -> Tuple[bool, float, str]:
-    if mach >= 0.7:
-        return (False, mach, f"Exceeds 0.7 Mach limit (Ma={mach:.3f})")
-    if mach >= 0.5:
+    if mach >= limit:
+        return (False, mach, f"Exceeds {limit:.2f} Mach limit (Ma={mach:.3f})")
+    marginal = min(0.5, limit * 0.75)
+    if mach >= marginal:
         return (True, mach, f"Marginal — consider larger pipe (Ma={mach:.3f})")
     return (True, mach, f"Adequate (Ma={mach:.3f})")
 
@@ -170,8 +184,17 @@ def evaluate_inlet_rule(
 
     Returns a dict: passes, delta_p_pct, limit_pct, exempt, status, message.
     """
-    pct = (delta_p_psi / set_pressure_psig) * 100.0 if set_pressure_psig > 0 else 0.0
     exempt = bool(thermal_relief or (valve_type == "pilot" and remote_sensing))
+    if set_pressure_psig <= 0:
+        return {
+            "passes": False,
+            "delta_p_pct": 0.0,
+            "limit_pct": INLET_LIMIT_PCT,
+            "exempt": exempt,
+            "status": "invalid_set_pressure",
+            "message": "Set pressure must be positive to evaluate the 3% inlet rule.",
+        }
+    pct = (delta_p_psi / set_pressure_psig) * 100.0
     if pct <= INLET_LIMIT_PCT:
         return {
             "passes": True,
@@ -230,9 +253,11 @@ def check_inlet_rule(
 def check_outlet_rule(
     back_pressure_psi: float,
     set_pressure_psig: float,
+    valve_type: str = "conventional",
 ) -> Tuple[bool, float]:
     """
-    Check if built-up back pressure is within API 520 Part II limits (≤10% of set).
+    Check if built-up back pressure is within API 520 Part II limits.
+    (Conventional: <=10%, Balanced Bellows: <=30%, Pilot: <=50%).
     
     Returns
     -------
@@ -241,11 +266,114 @@ def check_outlet_rule(
     if set_pressure_psig <= 0:
         return False, 0.0
     bp_pct = (back_pressure_psi / set_pressure_psig) * 100.0
-    return bp_pct <= 10.0, bp_pct
+    limit_pct = 50.0 if valve_type == "pilot" else (30.0 if valve_type == "balanced_bellows" else 10.0)
+    return bp_pct <= limit_pct, bp_pct
+
+
+def _fanno_phi(mach: float, k: float) -> float:
+    m2 = mach * mach
+    return (1.0 - m2) / (k * m2) + ((k + 1.0) / (2.0 * k)) * math.log(
+        ((k + 1.0) * m2) / (2.0 + (k - 1.0) * m2)
+    )
+
+
+def calculate_compressible_pipe_drop(
+    w_lb_h: float,
+    p_in_psia: float,
+    t_rankine: float,
+    mw: float,
+    k: float,
+    z: float = 1.0,
+    viscosity_cp: float = 0.015,
+    pipe_id_in: float = 2.0,
+    pipe_length_ft: float = 10.0,
+    fittings_90deg: int = 0,
+    fittings_45deg: int = 0,
+    gate_valves: int = 0,
+    roughness_in: float = 0.00015,
+    entrance_k: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    Adiabatic compressible gas pipe pressure drop (Fanno flow, API 520 Part II).
+    Detects sonic choking (Ma_out = 1.0) when total resistance exceeds phi(Ma_in).
+    """
+    validate_positive(w_lb_h, "Mass Flow Rate (W)")
+    validate_positive(p_in_psia, "Inlet Pressure (psia)")
+    validate_positive(t_rankine, "Temperature (Rankine)")
+    validate_positive(mw, "Molecular Weight (MW)")
+    validate_positive(z, "Compressibility (Z)")
+    if k <= 1.0:
+        raise ValidationError(f"Specific heat ratio k must be > 1.0 (got {k})")
+
+    rho_in = (p_in_psia * mw) / (z * R_PSIA_FT3_LBMOL_R * t_rankine)
+    validate_piping_inputs(
+        rho_in, viscosity_cp, pipe_id_in, pipe_length_ft,
+        fittings_90deg, fittings_45deg, gate_valves, roughness_in,
+    )
+    validate_non_negative(entrance_k, "Entrance Loss Coefficient (K_ent)")
+
+    pipe_area_ft2 = math.pi * (pipe_id_in / 24.0) ** 2
+    pipe_id_ft = pipe_id_in / 12.0
+    flow_cfs = w_lb_h / (3600.0 * rho_in)
+    velocity_in_fps = flow_cfs / pipe_area_ft2
+
+    viscosity_lb_ft_s = viscosity_cp * 0.000672
+    re = (rho_in * velocity_in_fps * pipe_id_ft) / viscosity_lb_ft_s
+    f = darcy_friction_factor(re, roughness_in / pipe_id_in)
+
+    equiv_length_ft = pipe_length_ft
+    equiv_length_ft += fittings_90deg * 30.0 * pipe_id_ft
+    equiv_length_ft += fittings_45deg * 16.0 * pipe_id_ft
+    equiv_length_ft += gate_valves * 8.0 * pipe_id_ft
+    k_total = f * (equiv_length_ft / pipe_id_ft) + entrance_k
+
+    mach_in = calculate_mach_number(velocity_in_fps, k, mw, t_rankine, z=z)
+    if mach_in >= 1.0:
+        raise ValidationError(
+            f"Inlet velocity exceeds sonic velocity (Ma_in = {mach_in:.3f} >= 1.0); "
+            "pipe is choked at inlet -- increase pipe diameter."
+        )
+    phi_in = _fanno_phi(mach_in, k)
+    phi_target = phi_in - k_total
+    if phi_target <= 0.0:
+        choked = True
+        mach_out = 1.0
+    else:
+        choked = False
+        lo, hi = mach_in, 1.0
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if _fanno_phi(mid, k) > phi_target:
+                lo = mid
+            else:
+                hi = mid
+        mach_out = 0.5 * (lo + hi)
+
+    p_out_psia = p_in_psia * (mach_in / mach_out) * math.sqrt(
+        (2.0 + (k - 1.0) * mach_in ** 2) / (2.0 + (k - 1.0) * mach_out ** 2)
+    )
+    delta_p_psi = max(p_in_psia - p_out_psia, 0.0)
+
+    return {
+        "p_in_psia": p_in_psia,
+        "p_out_psia": p_out_psia,
+        "delta_p_psi": delta_p_psi,
+        "mach_in": mach_in,
+        "mach_out": mach_out,
+        "choked": choked,
+        "velocity_in_fps": velocity_in_fps,
+        "reynolds": re,
+        "friction_factor": f,
+        "k_total": k_total,
+        "equivalent_length_ft": equiv_length_ft,
+    }
 
 
 __all__ = [
     "calculate_inlet_pressure_drop",
+    "calculate_compressible_pipe_drop",
+    "calculate_sonic_velocity",
+    "calculate_mach_number",
     "check_inlet_rule",
     "evaluate_inlet_rule",
     "check_outlet_rule",

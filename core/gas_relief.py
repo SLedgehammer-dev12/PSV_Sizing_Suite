@@ -52,7 +52,7 @@ def calculate_gas_relief_area(w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k, kd=
     kb: Back pressure correction factor (default 1.0)
     kc: Combination correction factor for rupture disks (default 1.0)
     """
-    validate_gas_inputs(w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k, kd)
+    validate_gas_inputs(w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k, kd, kb=kb, kc=kc)
     if num_valves < 1:
         raise ValueError("num_valves must be >= 1")
 
@@ -79,7 +79,7 @@ def calculate_gas_relief_area(w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k, kd=
     a_req_per_valve = a_req / num_valves
     letter, selected_area = select_orifice(a_req_per_valve)
     loading_pct = (a_req_per_valve / selected_area * 100.0
-                   if isinstance(selected_area, (int, float)) else None)
+                   if (letter != 'Multiple Valves Required' and isinstance(selected_area, (int, float))) else None)
 
     return {
         'Flow_Type': flow_type,

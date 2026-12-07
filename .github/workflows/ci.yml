@@ -8,6 +8,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Python tests
@@ -27,11 +30,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run test suite (isolated auth store)
+      - name: Run quality gate and test suite (isolated auth store)
         env:
           PSV_AUTH_FILE: ${{ runner.temp }}/psv_auth.json
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest tests/test_suite.py -q
+        run: python scripts/verify_quality_gate.py
 
   frontend:
     name: React build

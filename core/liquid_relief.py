@@ -1,6 +1,6 @@
 import math
 from .valve_selection import select_orifice
-from .validation import validate_liquid_inputs
+from .validation import validate_liquid_inputs, ValidationError
 from .constants import (
     LIQUID_FORMULA_CONSTANT, REYNOLDS_CONSTANT,
     KV_CONSTANT, KV_EXPONENT, KV_REYNOLDS_MIN, KV_VISCOSITY_LIMIT_CP,
@@ -92,9 +92,13 @@ def calculate_kw_liquid(back_pressure_pct: float, valve_type: str = "conventiona
     Kw = 1.0; for balanced bellows valves Kw is 1.0 up to ~15 % BP and then
     decreases (digitized Figure 32 values).
     """
+    if back_pressure_pct < 0:
+        raise ValidationError(
+            f"Back pressure percentage must be non-negative (got {back_pressure_pct})"
+        )
     if valve_type != "balanced_bellows":
         return 1.0
-    return _interpolate_points(max(back_pressure_pct, 0.0), KW_BALANCED_BELLOWS_LIQUID)
+    return _interpolate_points(back_pressure_pct, KW_BALANCED_BELLOWS_LIQUID)
 
 
 def calculate_reynolds(q_gpm, g, mu_cp, area_sq_in):
@@ -194,7 +198,7 @@ def calculate_liquid_relief_area(
         else:
             kw = 1.0
 
-    validate_liquid_inputs(q_gpm, p1_psia, p2_psia, g, mu_cp, kd, kw, kp)
+    validate_liquid_inputs(q_gpm, p1_psia, p2_psia, g, mu_cp, kd, kw, kp, kc=kc)
     if num_valves < 1:
         raise ValueError("num_valves must be >= 1")
 
@@ -210,20 +214,28 @@ def calculate_liquid_relief_area(
     final_letter, final_selected_area = select_orifice(a_req_final_per_valve)
 
     prev_letter = final_letter
+    prev_area = a_req_final_per_valve
+    converged = False
     for iteration in range(10):
         re = calculate_reynolds(q_gpm / num_valves, g, mu_cp, final_selected_area)
         kv, kv_basis = viscosity_correction_factor(re, mu_cp)
         a_req_final = (q_gpm / (LIQUID_FORMULA_CONSTANT * kd * kw * kc * kv * kp)) * math.sqrt(g / delta_p)
         a_req_final_per_valve = a_req_final / num_valves
         new_letter, new_selected_area = select_orifice(a_req_final_per_valve)
-        if new_letter == prev_letter:
+        if new_letter == 'Multiple Valves Required':
+            is_converged = abs(a_req_final_per_valve - prev_area) / max(prev_area, 1e-12) < 1e-4
+        else:
+            is_converged = (new_letter == prev_letter)
+        if is_converged:
             final_letter, final_selected_area = new_letter, new_selected_area
+            converged = True
             break
         prev_letter = new_letter
+        prev_area = a_req_final_per_valve
         final_letter, final_selected_area = new_letter, new_selected_area
 
     loading_pct = (a_req_final_per_valve / final_selected_area * 100.0
-                   if isinstance(final_selected_area, (int, float)) else None)
+                   if (final_letter != 'Multiple Valves Required' and isinstance(final_selected_area, (int, float))) else None)
 
     return {
         'Required_Area_No_Visc_sqin': a_req_no_visc_per_valve,
@@ -245,5 +257,6 @@ def calculate_liquid_relief_area(
         'Method': method,
         'Kd_Basis': 'API 520 5.9 (0.62)' if not capacity_certified else 'API 520 5.8 preliminary (0.65)',
         'Kp_Basis': kp_basis,
+        'Orifice_Iteration_Converged': converged,
     }
 

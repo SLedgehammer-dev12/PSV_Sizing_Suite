@@ -1,7 +1,9 @@
 from .validation import validate_fire_wetted_inputs, validate_fire_unwetted_inputs
+from .gas_relief import calculate_c_coefficient
 from .constants import (
     FIRE_WETTED_HEAT_CONSTANT, FIRE_WETTED_AREA_EXPONENT,
-    FIRE_UNWETTED_COEFF, FIRE_UNWETTED_WALL_EXPONENT, FIRE_UNWETTED_GAS_EXPONENT,
+    FIRE_UNWETTED_COEFF, FIRE_UNWETTED_WALL_EXPONENT,
+    FIRE_UNWETTED_GAS_EXPONENT, FIRE_UNWETTED_F_PRIME_MIN,
 )
 import math
 
@@ -49,18 +51,20 @@ def calculate_fire_wetted_load(a_wetted_sqft, f_factor, heat_of_vap_btu_lb, adeq
 
 def calculate_fire_unwetted_area(a_exposed_sqft, p1_psia, t_gas_rankine, t_wall_rankine, k, kd=0.975):
     """
-    API 521 Equation (10) — required relief area for vessels containing only
-    gases, vapors, or supercritical fluids exposed to an open fire.
+    API 521 Section 4.4.13.2.4.3 Equations (9), (10), and (11) — required
+    relief area for vessels containing only gases, vapors, or supercritical
+    fluids exposed to an open fire.
 
-    F' = (C9 / Kd) * ((Tw - T1) ** 1.25) / (T1 ** 0.6506)
+    F' = (0.1406 / (C * Kd)) * ((Tw - T1) ** 1.25) / (T1 ** 0.6506)
+    F' >= 0.01 (USC minimum floor per API 521)
     A  = F' * A_exposed / sqrt(P1)
-
-    C9 = 0.1406 in USC units. C9 is NOT the gas sizing coefficient C.
     """
-    validate_fire_unwetted_inputs(a_exposed_sqft, p1_psia, t_gas_rankine, t_wall_rankine, k)
+    validate_fire_unwetted_inputs(a_exposed_sqft, p1_psia, t_gas_rankine, t_wall_rankine, k, kd=kd)
 
+    c = calculate_c_coefficient(k)
     temp_term = ((t_wall_rankine - t_gas_rankine) ** FIRE_UNWETTED_WALL_EXPONENT) / (t_gas_rankine ** FIRE_UNWETTED_GAS_EXPONENT)
-    f_prime = (FIRE_UNWETTED_COEFF / kd) * temp_term
+    f_prime = (FIRE_UNWETTED_COEFF / (c * kd)) * temp_term
+    f_prime = max(f_prime, FIRE_UNWETTED_F_PRIME_MIN)
 
     a_req = (f_prime * a_exposed_sqft) / math.sqrt(p1_psia)
 

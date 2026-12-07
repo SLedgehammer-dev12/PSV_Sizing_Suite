@@ -29,19 +29,18 @@ def _load_catalog():
         logger.error("Vendor catalog read error: %s", e)
         _catalog_cache = {"models": []}
 
-_DESIGN_CATEGORY_KEYWORDS = {
-    "conventional": ("conventional", "spring"),
-    "balanced_bellows": ("balanced", "bellows"),
-    "pilot": ("pilot",),
-}
-
 def _design_categories(design_type):
     """Classify a vendor design_type string into one or more valve categories."""
     text = (design_type or "").lower()
     cats = set()
-    for cat, keywords in _DESIGN_CATEGORY_KEYWORDS.items():
-        if any(kw in text for kw in keywords):
-            cats.add(cat)
+    if "balanced" in text or "bellows" in text:
+        cats.add("balanced_bellows")
+    if "conventional" in text or (
+        "spring" in text and "balanced" not in text and "bellows" not in text
+    ):
+        cats.add("conventional")
+    if "pilot" in text:
+        cats.add("pilot")
     if not cats and text:
         cats.add("conventional")
     return cats
@@ -64,7 +63,15 @@ def _verification_status(model):
     return "sourced"
 
 
-def get_vendor_valves(api_letter, valve_type=None):
+def get_vendor_valves(
+    api_letter,
+    valve_type=None,
+    set_pressure_pa=None,
+    required_area_mm2=None,
+    prelim_kd=None,
+    include_screening=True,
+    service="gas",
+):
     if not api_letter or api_letter == "-":
         return []
 
@@ -73,14 +80,47 @@ def get_vendor_valves(api_letter, valve_type=None):
 
     matching_valves = []
     for model in _catalog_cache.get("models", []):
-        if model.get("api526_equivalent") == api_letter or model.get("orifice_letter") == api_letter:
-            if valve_type:
-                if valve_type.lower() not in _design_categories(model.get("design_type", "")):
-                    continue
-            entry = dict(model)
-            entry["verification_status"] = _verification_status(model)
-            matching_valves.append(entry)
+        if model.get("api526_equivalent") != api_letter and model.get("orifice_letter") != api_letter:
+            continue
+        if valve_type and valve_type.lower() not in _design_categories(model.get("design_type", "")):
+            continue
 
+        status = _verification_status(model)
+        if not include_screening and status != "sourced":
+            continue
+
+        if set_pressure_pa is not None:
+            max_p = model.get("set_pressure_max_pa")
+            if max_p is not None and max_p < set_pressure_pa:
+                continue
+
+        entry = dict(model)
+        entry["verification_status"] = status
+
+        if required_area_mm2 is not None:
+            eff_area = float(model.get("effective_area_mm2") or model.get("actual_area_mm2") or 0.0)
+            actual_area = float(model.get("actual_area_mm2") or eff_area)
+            if (service or "gas").lower() == "liquid":
+                cert_kd = model.get("certified_kd_liquid") or model.get("kd_liquid")
+            else:
+                cert_kd = model.get("certified_kd_gas") or model.get("kd_gas")
+            if prelim_kd and cert_kd:
+                passes_cap = (actual_area * float(cert_kd)) >= (float(required_area_mm2) * float(prelim_kd))
+            else:
+                passes_cap = eff_area >= float(required_area_mm2)
+            entry["capacity_verified"] = bool(passes_cap)
+            if not passes_cap:
+                continue
+
+        matching_valves.append(entry)
+
+    matching_valves.sort(
+        key=lambda m: (
+            0 if m["verification_status"] == "sourced" else 1,
+            str(m.get("manufacturer", "")),
+            str(m.get("model_code", "")),
+        )
+    )
     return matching_valves
 
 def reload_catalog():
