@@ -7,8 +7,8 @@ import subprocess
 import shutil
 import shlex
 import tempfile
-import zipfile
 import time
+from pathlib import Path
 import urllib.parse
 import webbrowser
 import traceback
@@ -32,11 +32,21 @@ from desktop.workers import UpdateCheckWorker, UpdateDownloadWorker
 from desktop.theme import APP_STYLESHEET, TAB_STANDARD_REFS
 from core import __version_tag__
 from core.storage import ProjectDatabase
+from core.updater import (
+    GITHUB_RELEASES_PAGE as _CORE_RELEASES_PAGE,
+    GITHUB_RELEASES_URL as _CORE_RELEASES_URL,
+    UPDATE_LOG_NAME,
+    append_update_log,
+    get_runtime_context,
+    parse_version as _core_parse_version,
+    safe_extract_zip,
+    select_asset as _core_select_asset,
+)
 
 APP_VERSION = __version_tag__
 SCHEMA_VERSION = '2.5'
-GITHUB_RELEASES_URL = "https://api.github.com/repos/SLedgehammer-dev12/PSV_Sizing_Suite/releases/latest"
-GITHUB_RELEASES_PAGE = "https://github.com/SLedgehammer-dev12/PSV_Sizing_Suite/releases/latest"
+GITHUB_RELEASES_URL = _CORE_RELEASES_URL
+GITHUB_RELEASES_PAGE = _CORE_RELEASES_PAGE
 
 
 def _safe_open_url(url: str) -> bool:
@@ -47,10 +57,7 @@ def _safe_open_url(url: str) -> bool:
 
 
 def parse_version(version_str):
-    match = re.search(r"v?(\d+)\.(\d+)(?:\.(\d+))?", version_str)
-    if not match:
-        return (0, 0, 0)
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+    return _core_parse_version(version_str)
 
 
 def get_platform_info():
@@ -65,20 +72,7 @@ def get_platform_info():
 
 
 def select_asset(assets, platform_info):
-    if not assets:
-        return None
-    os_name = platform_info["os"]
-    is_managed = platform_info["is_managed"]
-    for asset in assets:
-        name = asset.get("name", "")
-        if os_name == "Windows":
-            if is_managed and "Setup_" in name and name.endswith(".exe"):
-                return asset
-            if not is_managed and "Desktop_" in name and name.endswith(".zip"):
-                return asset
-        elif os_name == "Darwin" and name.endswith(".dmg"):
-            return asset
-    return None
+    return _core_select_asset(assets, platform_info)
 
 
 class PSVSizingApp(QMainWindow):
@@ -757,14 +751,11 @@ class PSVSizingApp(QMainWindow):
         exe_dir = os.path.dirname(sys.executable)
         target_ver = re.sub(r"[^A-Za-z0-9._-]", "_", tag or APP_VERSION)
         staging_dir = tempfile.mkdtemp(prefix="psv_stage_")
+        log_path = Path(exe_dir) / UPDATE_LOG_NAME
+        append_update_log(log_path, f"Windows portable update started (target={target_ver}).")
         try:
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                base_real = os.path.realpath(staging_dir)
-                for member in zf.infolist():
-                    dest_real = os.path.realpath(os.path.join(staging_dir, member.filename))
-                    if not (dest_real == base_real or dest_real.startswith(base_real + os.sep)):
-                        raise ValueError(f"Unsafe zip member path: {member.filename}")
-                zf.extractall(staging_dir)
+            safe_extract_zip(Path(zip_path), Path(staging_dir))
+            append_update_log(log_path, f"Zip verified and extracted cleanly to {staging_dir}.")
 
             batch_path = os.path.join(exe_dir, "update_psv.bat")
             safe_exe = f"PSV_Sizing_Suite_{target_ver}.exe"
@@ -783,16 +774,36 @@ class PSVSizingApp(QMainWindow):
             creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen(["cmd.exe", "/c", batch_path],
                              shell=False, creationflags=creation_flags)
+            append_update_log(log_path, "Swap script launched; quitting application.")
             QApplication.quit()
         except Exception as e:
+            append_update_log(log_path, f"ERROR: Windows portable update failed: {e}")
             QMessageBox.critical(self, "Hata", f"Guncelleme baslatilamadi: {e}")
 
     def _install_macos(self, dmg_path, tag=None):
+        ctx = get_runtime_context()
+        if not ctx.frozen:
+            QMessageBox.information(
+                self, "Guncelleme",
+                "Kaynak kod/gelistirme ortaminda otomatik macOS DMG kurulumu devre disidir. "
+                "Indirilen paketi elle kurabilir veya 'git pull' kullanabilirsiniz.",
+            )
+            return
+        if "/AppTranslocation/" in str(ctx.executable_path):
+            QMessageBox.warning(
+                self, "Guvenlik",
+                "Uygulama AppTranslocation gecici klasorunden calistigi icin otomatik guncelleme yapilamaz. "
+                "Lutfen uygulamayi /Applications klasorune tasiyip tekrar deneyin.",
+            )
+            return
+
         target_ver = re.sub(r"[^A-Za-z0-9._-]", "_", tag or APP_VERSION)
         app_name = f"PSV_Sizing_Suite_{target_ver}"
         script_dir = tempfile.mkdtemp(prefix="psv_upd_script_")
         os.chmod(script_dir, 0o700)
         script_path = os.path.join(script_dir, "update_psv.sh")
+        log_path = Path(script_dir) / UPDATE_LOG_NAME
+        append_update_log(log_path, f"macOS DMG update started (target={target_ver}).")
 
         q_dmg = shlex.quote(dmg_path)
         q_dmg_dir = shlex.quote(os.path.dirname(dmg_path))
@@ -1076,7 +1087,7 @@ class DownloadDialog(QDialog):
             self.status_label.setText(f"Indiriliyor... {current // 1024} KB")
 
     def _on_finished(self, path):
-        self.status_label.setText("SHA256 dogrulandi. Kurulum hazir.")
+        self.status_label.setText("SHA256/imza dogrulandi. Kurulum hazir.")
         self.downloaded_path = path
         self.accept()
 

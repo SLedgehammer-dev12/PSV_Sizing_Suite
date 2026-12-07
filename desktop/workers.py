@@ -1,15 +1,17 @@
 import os
-import hashlib
-import json
 import re
-import secrets
-import urllib.request
-import urllib.error
-import urllib.parse
-import ssl
 import tempfile
 
 from PyQt5.QtCore import QThread, pyqtSignal
+from core.updater import (
+    ALLOWED_DOWNLOAD_HOSTS,
+    UpdateError,
+    download_asset_to_file,
+    fetch_release_json,
+    is_allowed_url,
+    resolve_expected_sha256,
+    verify_downloaded_asset,
+)
 from core.liquid_relief import calculate_liquid_relief_area
 from core.gas_relief import calculate_gas_relief_area
 from core.two_phase import (
@@ -33,32 +35,6 @@ from core.unit_converter import (
 from core.constants import PRELIM_KD_GAS, PRELIM_KD_LIQUID, ATMOSPHERIC_PSIA, COOLPROP_REF_TEMP_K, COOLPROP_REF_PRESSURE_PA
 
 
-def _ssl_context():
-    """Build an SSL context with a CA bundle that is guaranteed to exist.
-
-    On macOS the default OpenSSL verify path often points to a missing
-    cert.pem, which makes TLS fail with CERTIFICATE_VERIFY_FAILED even when
-    the network is fine. certifi ships a bundled cacert.pem that works both
-    from source and inside a PyInstaller bundle.
-    """
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
-
-
-def _format_url_error(e):
-    """Return a user-friendly message for a URLError, distinguishing TLS/SSL
-    failures (which are NOT network problems) from real connectivity issues."""
-    reason = e.reason
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        return "SSL sertifika dogrulama hatasi. Lutfen bilgisayarinizin tarih/saat ayarlarini kontrol edin veya guvenlik yaziliminizi gecici olarak devre disi birakin."
-    if isinstance(reason, ssl.SSLError):
-        return f"SSL hatasi: {getattr(reason, 'strerror', reason)}"
-    return "Internet baglantisi kontrol edilemedi."
-
-
 class UpdateCheckWorker(QThread):
     finished = pyqtSignal(dict)
     error = pyqtSignal(str)
@@ -66,25 +42,19 @@ class UpdateCheckWorker(QThread):
     def __init__(self, url, headers=None, timeout=15):
         super().__init__()
         self.url = url
-        self.headers = headers or {"Accept": "application/vnd.github.v3+json"}
+        self.headers = headers or {"Accept": "application/vnd.github+json"}
         self.timeout = timeout
 
     def run(self):
         try:
-            ctx = _ssl_context()
-            req = urllib.request.Request(self.url, headers=self.headers)
-            with urllib.request.urlopen(req, timeout=self.timeout, context=ctx) as response:
-                data = json.loads(response.read().decode("utf-8"))
+            data = fetch_release_json(
+                self.url,
+                headers=self.headers,
+                timeout=self.timeout,
+            )
             self.finished.emit(data)
-        except urllib.error.HTTPError as e:
-            if e.code == 403:
-                self.error.emit("GitHub API rate limit asildi. Lutfen daha sonra tekrar deneyin.")
-            else:
-                self.error.emit(f"GitHub API hatasi: {e.code} {e.reason}")
-        except urllib.error.URLError as e:
-            self.error.emit(_format_url_error(e))
-        except json.JSONDecodeError:
-            self.error.emit("GitHub API yaniti okunamadi.")
+        except UpdateError as e:
+            self.error.emit(str(e))
         except Exception as e:
             self.error.emit(f"Guncelleme kontrolu sirasinda hata: {str(e)}")
 
@@ -104,27 +74,22 @@ class UpdateDownloadWorker(QThread):
     def cancel(self):
         self._cancelled = True
 
-    ALLOWED_HOSTS = (
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-    )
+    ALLOWED_HOSTS = ALLOWED_DOWNLOAD_HOSTS
 
     def run(self):
+        tmp_path = None
         try:
-            parsed = urllib.parse.urlparse(self.url or "")
-            host = (parsed.hostname or "").lower()
-            if parsed.scheme != "https" or not (
-                host in self.ALLOWED_HOSTS or host.endswith(".githubusercontent.com")
-            ):
+            if not is_allowed_url(self.url):
                 self.error.emit("Guvenlik: yalnizca HTTPS GitHub indirme baglantilari kabul edilir.")
                 return
 
-            if not self.expected_sha256:
-                self.error.emit("Guvenlik: surum SHA256 ozeti eksik, indirme engellendi.")
-                return
+            expected_sha = resolve_expected_sha256(
+                self.url,
+                api_digest=self.expected_sha256,
+            )
 
-            raw_name = os.path.basename(parsed.path) or "update_asset.bin"
+            parsed = os.path.basename((self.url or "").split("?", 1)[0].rstrip("/"))
+            raw_name = parsed or "update_asset.bin"
             filename = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
             if self.dest_dir:
                 dest = self.dest_dir
@@ -135,50 +100,31 @@ class UpdateDownloadWorker(QThread):
                     os.chmod(dest, 0o700)
             tmp_path = os.path.join(dest, filename)
 
-            ctx = _ssl_context()
-            req = urllib.request.Request(self.url)
-            with urllib.request.urlopen(req, timeout=60, context=ctx) as response:
-                final_parsed = urllib.parse.urlparse(response.geturl() or "")
-                final_host = (final_parsed.hostname or "").lower()
-                if final_parsed.scheme != "https" or not (
-                    final_host in self.ALLOWED_HOSTS or final_host.endswith(".githubusercontent.com")
-                ):
-                    self.error.emit("Guvenlik: yonlendirme guvenilmeyen bir adrese cikti, indirme engellendi.")
-                    return
-                total = int(response.headers.get('Content-Length', 0))
-                sha256 = hashlib.sha256()
-                downloaded = 0
-                chunk_size = 8192
-
-                with open(tmp_path, 'wb') as f:
-                    while True:
-                        if self._cancelled:
-                            os.remove(tmp_path)
-                            self.error.emit("Indirme iptal edildi.")
-                            return
-                        chunk = response.read(chunk_size)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                        sha256.update(chunk)
-                        downloaded += len(chunk)
-                        self.progress.emit(downloaded, total, filename)
-
-            actual = sha256.hexdigest()
-            prefix = "sha256:"
-            expected = self.expected_sha256[len(prefix):] if self.expected_sha256.startswith(prefix) else self.expected_sha256
-            if not secrets.compare_digest(actual.lower(), expected.lower()):
-                os.remove(tmp_path)
-                self.error.emit(f"SHA256 uyusmazligi: beklenen {expected}, alinan {actual}")
-                return
-
+            download_asset_to_file(
+                self.url,
+                tmp_path,
+                progress_cb=self.progress.emit,
+                cancel_cb=lambda: self._cancelled,
+            )
+            verify_downloaded_asset(
+                tmp_path,
+                self.url,
+                api_digest=expected_sha,
+            )
             self.finished.emit(tmp_path)
-
-        except urllib.error.HTTPError as e:
-            self.error.emit(f"Indirme hatasi: HTTP {e.code} {e.reason}")
-        except urllib.error.URLError:
-            self.error.emit("Indirme basarisiz: Internet baglantisi kontrol edilemedi.")
+        except UpdateError as e:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            self.error.emit(str(e))
         except Exception as e:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
             self.error.emit(f"Indirme sirasinda hata: {str(e)}")
 
 

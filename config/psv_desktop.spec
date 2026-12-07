@@ -83,6 +83,7 @@ hidden_imports = [
     'core.advanced_sizing', 'core.direct_integration',
     'core.geometry_3d', 'core.self_test', 'core.storage',
     'core.engine', 'core.thermo_props', 'core.constants',
+    'core.updater',
     'core.validation', 'core.noise', 'core.reaction_force',
     'sqlite3',
     # Desktop UI
@@ -103,8 +104,9 @@ hidden_imports = [
     'PyQt5.QtSvg',
     # Scientific
     'numpy', 'CoolProp', 'CoolProp.CoolProp',
-    # TLS CA bundle (update check / download)
+    # TLS CA bundle & Ed25519 signature verification (update check / download)
     'certifi',
+    'cryptography', 'cryptography.hazmat.primitives.asymmetric.ed25519',
     # Pydantic + dependencies (needed for core/models.py)
     'pydantic', 'email', 'email.mime.text', 'email.mime.multipart',
     'email.parser', 'email.header', 'email.utils', 'email.message',

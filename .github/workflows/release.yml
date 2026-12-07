@@ -82,6 +82,36 @@ jobs:
           $version = python -c "import sys; sys.path.insert(0,'.'); from core import __version_tag__; print(__version_tag__)"
           & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$version" installer_win.nsi
 
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $artifacts = @(Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in @('.exe', '.zip') } | ForEach-Object { $_.FullName })
+          if ($artifacts.Count -eq 0) {
+            Write-Error "No release artifacts found in dist/"
+            exit 1
+          }
+          python scripts/update_signing.py checksum @artifacts
+
+      - name: Sign release assets with Ed25519 (when configured)
+        shell: pwsh
+        env:
+          PSV_UPDATE_SIGNING_KEY: ${{ secrets.PSV_UPDATE_PRIVATE_KEY }}
+          PSV_UPDATE_PUBKEY: ${{ secrets.PSV_UPDATE_PUBKEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PSV_UPDATE_SIGNING_KEY)) {
+            Write-Host "PSV_UPDATE_PRIVATE_KEY secret not set; skipping Ed25519 signing."
+            exit 0
+          }
+          $artifacts = @(Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in @('.exe', '.zip') } | ForEach-Object { $_.FullName })
+          python scripts/update_signing.py sign @artifacts --sha256
+          foreach ($f in $artifacts) {
+            if ($env:PSV_UPDATE_PUBKEY) {
+              python scripts/update_signing.py verify $f --pubkey $env:PSV_UPDATE_PUBKEY
+            } else {
+              python scripts/update_signing.py verify $f
+            }
+          }
+
       - name: Upload Release Assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -89,6 +119,8 @@ jobs:
           files: |
             dist/*.exe
             dist/*.zip
+            dist/*.sha256.txt
+            dist/*.sig
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -96,7 +128,7 @@ jobs:
   build-macos:
     name: Build macOS DMG (Apple Silicon)
     needs: test
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -148,6 +180,9 @@ jobs:
             --hidden-import core.storage \
             --hidden-import core.engine \
             --hidden-import core.thermo_props \
+            --hidden-import core.updater \
+            --hidden-import cryptography \
+            --hidden-import cryptography.hazmat.primitives.asymmetric.ed25519 \
             --hidden-import mpl_toolkits.mplot3d \
             --hidden-import mpl_toolkits.mplot3d.art3d \
             --hidden-import sqlite3 \
@@ -191,12 +226,44 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k temp build.keychain
           codesign --deep --force --options runtime --sign "$APPLE_DEVELOPER_ID" "$APP"
 
+      - name: Generate SHA-256 checksums
+        run: |
+          shopt -s nullglob
+          artifacts=(dist/*.dmg)
+          if [ ${#artifacts[@]} -eq 0 ]; then
+            echo "No DMG artifacts found in dist/" >&2
+            exit 1
+          fi
+          python3 scripts/update_signing.py checksum "${artifacts[@]}"
+
+      - name: Sign macOS DMG with Ed25519 (when configured)
+        env:
+          PSV_UPDATE_SIGNING_KEY: ${{ secrets.PSV_UPDATE_PRIVATE_KEY }}
+          PSV_UPDATE_PUBKEY: ${{ secrets.PSV_UPDATE_PUBKEY }}
+        run: |
+          if [ -z "${PSV_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "PSV_UPDATE_PRIVATE_KEY secret not set; skipping Ed25519 signing."
+            exit 0
+          fi
+          shopt -s nullglob
+          artifacts=(dist/*.dmg)
+          python3 scripts/update_signing.py sign "${artifacts[@]}" --sha256
+          for f in "${artifacts[@]}"; do
+            if [ -n "${PSV_UPDATE_PUBKEY:-}" ]; then
+              python3 scripts/update_signing.py verify "$f" --pubkey "$PSV_UPDATE_PUBKEY"
+            else
+              python3 scripts/update_signing.py verify "$f"
+            fi
+          done
+
       - name: Upload Release Assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.dmg
+            dist/*.sha256.txt
+            dist/*.sig
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

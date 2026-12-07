@@ -696,5 +696,161 @@ class TestWebUiDesignAndContractE2E(unittest.TestCase):
         tp.close()
 
 
+class TestUpdateManagementE2E(unittest.TestCase):
+    """End-to-end verification of Ed25519 signing CLI, workers, source guard, and safe extraction."""
+
+    def test_update_cli_worker_signature_extraction_and_source_guard_e2e(self):
+        import shutil
+        import subprocess
+        import zipfile
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from core import updater
+        from desktop.app import PSVSizingApp
+        from desktop.workers import UpdateCheckWorker, UpdateDownloadWorker
+
+        app = QApplication.instance() or QApplication([])
+        cli_path = os.path.join(ROOT_DIR, "scripts", "update_signing.py")
+
+        with tempfile.TemporaryDirectory(prefix="psv_upd_e2e_") as tmp_root:
+            tmp_dir = pathlib.Path(tmp_root)
+            key_path = tmp_dir / "signing.pem"
+            pkg_path = tmp_dir / "PSV_Sizing_Suite_Desktop_v2.6.0_Windows.zip"
+            with zipfile.ZipFile(pkg_path, "w") as zf:
+                zf.writestr("PSV_Sizing_Suite_v2.6.0/version.txt", "v2.6.0\n")
+
+            # 1. Signing CLI subprocess E2E: generate -> sign -> verify -> fingerprint
+            gen = subprocess.run(
+                [sys.executable, cli_path, "generate", "--out", str(key_path)],
+                capture_output=True, text=True, check=True, shell=False,
+            )
+            pub_b64 = gen.stdout.strip().splitlines()[-1].strip()
+            self.assertTrue(key_path.is_file())
+
+            subprocess.run(
+                [sys.executable, cli_path, "sign", str(pkg_path), "--key", str(key_path), "--sha256"],
+                capture_output=True, text=True, check=True, shell=False,
+            )
+            sig_path = pkg_path.with_name(f"{pkg_path.name}.sig")
+            sha_path = pkg_path.with_name(f"{pkg_path.name}.sha256.txt")
+            self.assertTrue(sig_path.is_file())
+            self.assertTrue(sha_path.is_file())
+
+            subprocess.run(
+                [sys.executable, cli_path, "verify", str(pkg_path), "--pubkey", pub_b64],
+                capture_output=True, text=True, check=True, shell=False,
+            )
+            fp = subprocess.run(
+                [sys.executable, cli_path, "fingerprint", "--pubkey", pub_b64],
+                capture_output=True, text=True, check=True, shell=False,
+            )
+            self.assertIn(pub_b64, fp.stdout)
+
+            # 2. Desktop UpdateDownloadWorker E2E with Ed25519 + .sha256.txt sidecar
+            sha_bytes = sha_path.read_bytes()
+            sig_bytes = sig_path.read_bytes()
+            asset_url = (
+                "https://github.com/SLedgehammer-dev12/PSV_Sizing_Suite/"
+                "releases/download/v2.6.0/PSV_Sizing_Suite_Desktop_v2.6.0_Windows.zip"
+            )
+
+            def _mock_download_bytes(url, headers=None, timeout=20):
+                if url.endswith(".sha256.txt"):
+                    return sha_bytes
+                if url.endswith(".sig"):
+                    return sig_bytes
+                return None
+
+            def _mock_download_asset(url, dest_path, timeout=60, progress_cb=None, cancel_cb=None):
+                shutil.copy2(pkg_path, dest_path)
+                if progress_cb:
+                    sz = pkg_path.stat().st_size
+                    progress_cb(sz, sz, pathlib.Path(dest_path).name)
+                return sha_bytes.decode("utf-8").split()[0]
+
+            dl_dir = tmp_dir / "dl_ok"
+            old_pub = os.environ.get(updater.SIGNATURE_ENV_PUBKEY)
+            old_allow = os.environ.get(updater.SIGNATURE_ENV_ALLOW_UNSIGNED)
+            old_req = os.environ.get(updater.SIGNATURE_ENV_REQUIRED)
+            os.environ[updater.SIGNATURE_ENV_PUBKEY] = pub_b64
+            os.environ.pop(updater.SIGNATURE_ENV_ALLOW_UNSIGNED, None)
+            os.environ.pop(updater.SIGNATURE_ENV_REQUIRED, None)
+            try:
+                worker_ok = UpdateDownloadWorker(asset_url, expected_sha256=None, dest_dir=str(dl_dir))
+                finished_paths, error_msgs = [], []
+                worker_ok.finished.connect(finished_paths.append)
+                worker_ok.error.connect(error_msgs.append)
+                with patch("core.updater.download_bytes", side_effect=_mock_download_bytes), \
+                     patch("desktop.workers.download_asset_to_file", side_effect=_mock_download_asset):
+                    worker_ok.run()
+
+                self.assertEqual(error_msgs, [])
+                self.assertEqual(len(finished_paths), 1)
+                self.assertTrue(pathlib.Path(finished_paths[0]).is_file())
+
+                # Safe zip extraction + apply_update.log E2E
+                extract_dir = tmp_dir / "extracted"
+                extracted = updater.safe_extract_zip(pathlib.Path(finished_paths[0]), extract_dir)
+                self.assertEqual(len(extracted), 1)
+                self.assertEqual((extract_dir / "PSV_Sizing_Suite_v2.6.0" / "version.txt").read_text(), "v2.6.0\n")
+                log_file = tmp_dir / updater.UPDATE_LOG_NAME
+                updater.append_update_log(log_file, "E2E signed update verified")
+                self.assertIn("E2E signed update verified", log_file.read_text(encoding="utf-8"))
+
+                # Tampered payload must fail closed and delete partial download
+                tampered_pkg = tmp_dir / "tampered.zip"
+                tampered_pkg.write_bytes(pkg_path.read_bytes() + b"TAMPER")
+
+                def _mock_tampered_asset(url, dest_path, timeout=60, progress_cb=None, cancel_cb=None):
+                    shutil.copy2(tampered_pkg, dest_path)
+                    return "0" * 64
+
+                dl_bad = tmp_dir / "dl_bad"
+                worker_bad = UpdateDownloadWorker(asset_url, expected_sha256=None, dest_dir=str(dl_bad))
+                bad_finished, bad_errors = [], []
+                worker_bad.finished.connect(bad_finished.append)
+                worker_bad.error.connect(bad_errors.append)
+                with patch("core.updater.download_bytes", side_effect=_mock_download_bytes), \
+                     patch("desktop.workers.download_asset_to_file", side_effect=_mock_tampered_asset):
+                    worker_bad.run()
+
+                self.assertEqual(bad_finished, [])
+                self.assertGreater(len(bad_errors), 0)
+                self.assertFalse((dl_bad / pkg_path.name).exists())
+            finally:
+                if old_pub is None:
+                    os.environ.pop(updater.SIGNATURE_ENV_PUBKEY, None)
+                else:
+                    os.environ[updater.SIGNATURE_ENV_PUBKEY] = old_pub
+                if old_allow is None:
+                    os.environ.pop(updater.SIGNATURE_ENV_ALLOW_UNSIGNED, None)
+                else:
+                    os.environ[updater.SIGNATURE_ENV_ALLOW_UNSIGNED] = old_allow
+                if old_req is None:
+                    os.environ.pop(updater.SIGNATURE_ENV_REQUIRED, None)
+                else:
+                    os.environ[updater.SIGNATURE_ENV_REQUIRED] = old_req
+
+            # 3. UpdateCheckWorker + PSVSizingApp._install_macos source guard E2E
+            chk = UpdateCheckWorker("https://api.github.com/repos/SLedgehammer-dev12/PSV_Sizing_Suite/releases/latest")
+            chk_data, chk_errs = [], []
+            chk.finished.connect(chk_data.append)
+            chk.error.connect(chk_errs.append)
+            with patch("desktop.workers.fetch_release_json", return_value={"tag_name": "v9.9.0", "assets": []}):
+                chk.run()
+            self.assertEqual(chk_errs, [])
+            self.assertEqual(chk_data[0]["tag_name"], "v9.9.0")
+
+            win = PSVSizingApp(role="user")
+            try:
+                with patch.object(QMessageBox, "information") as mock_info, \
+                     patch("subprocess.Popen") as mock_popen:
+                    win._install_macos("/tmp/fake.dmg", tag="v9.9.0")
+                    mock_info.assert_called_once()
+                    mock_popen.assert_not_called()
+            finally:
+                win.close()
+                app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
