@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.5.1 — Derin Denetim Düzeltmeleri, 3D Geometri/Kesit İyileştirmeleri ve macOS Apple Silicon (arm64) Release Desteği (2026-12-19)
+
+### 🔧 Hesaplama Motorları & Emniyet (`core/`)
+- **API 521 Tablo 4 Yangın `F` Faktörü:** `core/fire_scenarios.py` içinde *Water spray (sprinkler)* ve *Depressuring and emptying facility* faktörleri API 521 Tablo 4'e uygun olarak `1.0` yapıldı.
+- **Subcooled Two-Phase (`Annex C.2.3`):** Düşük aşırı soğutma dalında `P2 >= Ps` sıkıştırılamaz sıvı akısı koruması ve `Ps < P1` / `rho9 <= rho1` doğrulamaları eklendi; subcritical buhar rejiminde `k_sub` ve `Kb` tutarlılığı sağlandı.
+- **Boru Pürüzlülüğü & Çıkış Karşı Basınç Kuralları:** Ticari karbon çeliği pürüzlülüğü varsayılanı `0.0018 in` (`0.00015 ft`) olarak düzeltildi (`DEFAULT_STEEL_ROUGHNESS_IN`), Balanced Bellows çıkış limiti `%50` (API 520 §5.3.3.2.3) ile hizalandı ve `BM-13` benchmark referansı güncellendi.
+- **Pilot Sıvı `Kv` & Sözleşmeler:** `Multiple Valves Required` durumunda `Kv` yakınsaması, standart çıktı anahtarları ve `NaN`/sonluluk korumaları tamamlandı.
+
+### 🖥️ Arayüzler, API & 3D Görüntüleyici
+- **React & FastAPI:** FastAPI 422 Pydantic doğrulama dizilerinin React 18'de çökmesini engelleyen `extractApiError`, 404'te bayat vanaları temizleyen `getValvesSafe`, `GasReliefForm` Balanced Bellows `set_pressure_psig` alanı, `/api/v1/fire-wetted` `get_kb`, `/api/v1/geometry/3d` geçersiz orifis `422` ve `allow_inf_nan=False` eklendi.
+- **Masaüstü & Grafikler:** CoolProp `Rated Flow` güncelleme sırası, `GraphCalcWorker` tüm 5 Two-Phase rejimi + Annex B + Fire Wetted `%21` overpressure desteği, `QThread` güvenli kapanış ve `WA_DeleteOnClose` bellek düzeltmeleri uygulandı.
+- **3D Geometri & Kesit:** Kesit görünümü `(+X, -Y)` ön-sağ kadranı açacak şekilde düzeltildi; ASME B16.5 Class 150 flanş tablosu, gerçek API 520 orifis çapı, `pilot_sensing_manifold` bağlantısı, tek `Poly3DCollection` Z-sorting ve kamera açısı koruması eklendi.
+
+### 🍎 macOS Apple Silicon (`arm64` — M1 Pro+) Release Hattı
+- GitHub Actions `build-macos` (`macos-latest` / `arm64`) Python 3.12 hizalaması, `numpy>=1.26,<3.0` uyumluluğu, `.app` kod imzalamanın DMG öncesi sıraya alınması ve `scripts/build_mac.sh` v2.5.x hidden-import güncellemesi tamamlandı.
+
 ## v2.5.0 — Annex B/C İki-Fazlı Motoru, Fanno Borulama, 3D Görüntüleyici, EPC Datasheet ve Güvenlik Sertleştirmesi (2026-12-07)
 
 ### 🔧 Formülasyon tutarlılığı ve yeni mühendislik çözücüleri
