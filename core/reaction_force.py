@@ -63,16 +63,10 @@ def calculate_gas_reaction_force(
     outlet_area_sqin : Area of the outlet at the point of discharge (in2)
     atmospheric_psia : Atmospheric pressure (psia)
     """
-    if w_lb_h <= 0:
-        raise ValueError("Mass flow rate must be positive.")
-    if k <= 0:
-        raise ValueError("Specific heat ratio k must be positive for the reaction force equation.")
-    if mw <= 0:
-        raise ValueError("MW must be positive.")
-    if t_rankine <= 0:
-        raise ValueError("Temperature must be positive.")
-    if outlet_area_sqin <= 0:
-        raise ValueError("Outlet area must be positive.")
+    if not all(math.isfinite(v) and v > 0 for v in (w_lb_h, k, mw, t_rankine, outlet_area_sqin)):
+        raise ValueError("Mass flow rate, k, MW, temperature, and outlet area must be finite and positive.")
+    if not (math.isfinite(outlet_pressure_psia) and math.isfinite(atmospheric_psia)):
+        raise ValueError("Pressures must be finite.")
 
     momentum_term = (w_lb_h / REACTION_MOMENTUM_CONSTANT) * math.sqrt(
         k * t_rankine / ((k + 1.0) * mw)
@@ -111,12 +105,12 @@ def calculate_two_phase_reaction_force(
     outlet_pressure_psia : Static pressure at the outlet (psia)
     outlet_area_sqin : Outlet area at the point of discharge (in2)
     """
-    if w_lb_h <= 0:
-        raise ValueError("Mass flow rate must be positive.")
-    if not 0.0 <= vapor_mass_fraction <= 1.0:
-        raise ValueError("Vapor mass fraction must be between 0 and 1.")
-    if outlet_area_sqin <= 0:
-        raise ValueError("Outlet area must be positive.")
+    if not (math.isfinite(w_lb_h) and w_lb_h > 0):
+        raise ValueError("Mass flow rate must be finite and positive.")
+    if not (math.isfinite(vapor_mass_fraction) and 0.0 <= vapor_mass_fraction <= 1.0):
+        raise ValueError("Vapor mass fraction must be finite and between 0 and 1.")
+    if not (math.isfinite(outlet_area_sqin) and outlet_area_sqin > 0):
+        raise ValueError("Outlet area must be finite and positive.")
 
     x = vapor_mass_fraction
     specific_volume_mix = 0.0
@@ -162,10 +156,10 @@ def calculate_liquid_reaction_force(
     discharge_velocity_fps : Discharge velocity (ft/s). If None, computed
         from the volumetric flow and outlet area.
     """
-    if q_gpm <= 0:
-        raise ValueError("Flow rate must be positive.")
-    if fluid_density_lb_ft3 <= 0 or outlet_area_sqin <= 0:
-        raise ValueError("Density and outlet area must be positive.")
+    if not (math.isfinite(q_gpm) and q_gpm > 0):
+        raise ValueError("Flow rate must be finite and positive.")
+    if not (math.isfinite(fluid_density_lb_ft3) and fluid_density_lb_ft3 > 0 and math.isfinite(outlet_area_sqin) and outlet_area_sqin > 0):
+        raise ValueError("Density and outlet area must be finite and positive.")
 
     q_ft3_s = q_gpm / (7.48052 * 60.0)
     outlet_area_ft2 = outlet_area_sqin / 144.0

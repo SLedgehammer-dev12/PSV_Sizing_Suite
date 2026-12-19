@@ -300,7 +300,7 @@ class GasReliefTab(BaseCalcTab):
 
         k_layout = QHBoxLayout()
         self.k_input = QLineEdit("1.3")
-        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozguel isi orani k = Cp/Cv")
+        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozgul isi orani k = Cp/Cv")
         k_layout.addWidget(self.k_input)
 
         self.num_valves_input = QLineEdit("1")

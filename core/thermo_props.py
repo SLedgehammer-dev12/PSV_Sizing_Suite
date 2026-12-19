@@ -38,7 +38,11 @@ def _query_eos_properties(fluid_str, t_k, p_pa, eos_label):
     mw = float(CP.PropsSI('molar_mass', 'T', t_k, 'P', p_pa, fluid_str)) * 1000.0
     cp = float(CP.PropsSI('Cpmass', 'T', t_k, 'P', p_pa, fluid_str))
     cv = float(CP.PropsSI('Cvmass', 'T', t_k, 'P', p_pa, fluid_str))
+    if not (math.isfinite(cp) and math.isfinite(cv) and cv > 0):
+        raise ValueError(f"Non-physical heat capacity from {eos_label} (Cp={cp}, Cv={cv}).")
     k_cp_cv = cp / cv
+    if not math.isfinite(k_cp_cv) or k_cp_cv <= 1.0:
+        raise ValueError(f"Non-physical specific heat ratio k={k_cp_cv} from {eos_label}.")
 
     try:
         a = float(CP.PropsSI('speed_of_sound', 'T', t_k, 'P', p_pa, fluid_str))
@@ -173,7 +177,7 @@ def calculate_ideal_mixture_properties(mole_fractions, t_k, p_pa):
         try:
             mw_i = CP.PropsSI('molar_mass', 'T', t_k, 'P', p_pa, clean_fluid) * 1000.0
             phase = CP.PhaseSI('T', t_k, 'P', p_pa, clean_fluid)
-            if 'liquid' in phase.lower():
+            if 'liquid' in phase.lower() or 'twophase' in phase.lower():
                 # Component is liquid at mixture (T, P); use ideal-gas Cp0 instead of 1-atm fluid state
                 cp_i = CP.PropsSI('Cp0molar', 'T', t_k, 'P', 101325, clean_fluid)
                 cv_i = max(cp_i - R_UNIVERSAL_J_MOL_K, 1e-6)

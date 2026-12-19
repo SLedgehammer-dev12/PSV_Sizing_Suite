@@ -270,10 +270,18 @@ class PSVSizingApp(QMainWindow):
             tab_widget.last_inputs = None
         if hasattr(tab_widget, 'clear_warning'):
             tab_widget.clear_warning()
-        for res_attr in ('res_area', 'res_orifice', 'res_loading', 'res_flow_type', 'res_note'):
-            lbl = getattr(tab_widget, res_attr, None)
-            if isinstance(lbl, QLabel):
-                lbl.setText("" if res_attr == 'res_note' else "-")
+        for attr_name in dir(tab_widget):
+            if attr_name.startswith('res_'):
+                lbl = getattr(tab_widget, attr_name, None)
+                if isinstance(lbl, QLabel):
+                    lbl.setText("" if attr_name == 'res_note' else "-")
+        if hasattr(tab_widget, 'loading_bar'):
+            tab_widget.loading_bar.setValue(0)
+            tab_widget.loading_bar.setVisible(False)
+        if hasattr(tab_widget, 'empty_cue'):
+            tab_widget.empty_cue.setVisible(True)
+        if hasattr(tab_widget, '_set_post_calc_actions_enabled'):
+            tab_widget._set_post_calc_actions_enabled(False)
         if hasattr(tab_widget, 'vendor_table_widget') and tab_widget.vendor_table_widget is not None:
             tab_widget.vendor_table_widget.update_valves("-")
 
@@ -908,7 +916,9 @@ rm -rf {q_dmg} {q_dmg_dir} {q_script_dir}
     def change_user_pw(self):
         try:
             admin_pw, ok = QInputDialog.getText(self, "Admin Dogrulama", "Admin sifrenizi tekrar girin:", QLineEdit.Password)
-            if not ok or not check_login("admin", admin_pw):
+            if not ok:
+                return
+            if not check_login("admin", admin_pw):
                 QMessageBox.warning(self, "Hata", "Admin sifresi dogrulanamadi!")
                 return
             new_pw, ok = QInputDialog.getText(self, "Sifre Degistir", "Yeni Kullanici Sifresini Girin (en az 8 karakter):", QLineEdit.Password)

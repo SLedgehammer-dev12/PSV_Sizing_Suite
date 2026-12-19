@@ -445,6 +445,7 @@ class FireWettedWorker(QThread):
                     z=self.inputs['z'],
                     mw=self.inputs['mw'],
                     k=self.inputs['k'],
+                    kc=self.inputs.get('kc', 1.0),
                     num_valves=self.inputs.get('num_valves', 1)
                 )
             else:
@@ -465,6 +466,7 @@ class FireWettedWorker(QThread):
                     k=self.inputs['k'],
                     kd=PRELIM_KD_GAS,
                     kb=get_kb(p2_psia, set_psig, valve_type, overpressure_pct, atm_psia),
+                    kc=self.inputs.get('kc', 1.0),
                     num_valves=self.inputs.get('num_valves', 1)
                 )
             res['Relief_Load_lb_h'] = w_lb_h
@@ -543,6 +545,7 @@ class ThermalWorker(QThread):
                     p2_psia=self.inputs['p2_psia'],
                     g=self.inputs['g'],
                     mu_cp=self.inputs['mu_cp'],
+                    kc=self.inputs.get('kc', 1.0),
                     valve_type=valve_type,
                     num_valves=self.inputs.get('num_valves', 1),
                     overpressure_pct=self.inputs.get('overpressure_pct', 10.0),
@@ -584,7 +587,8 @@ class GraphCalcWorker(QThread):
                 vtype = temp_inputs.get('valve_type', 'conventional')
                 kc = temp_inputs.get('kc', 1.0)
                 num_v = temp_inputs.get('num_valves', 1)
-                op_pct = temp_inputs.get('overpressure_pct', 10.0)
+                default_op = 21.0 if "Fire (Wetted)" in self.tab_name else 10.0
+                op_pct = temp_inputs.get('overpressure_pct', default_op)
 
                 if "Liquid" in self.tab_name:
                     if vtype == 'pilot':
@@ -612,7 +616,28 @@ class GraphCalcWorker(QThread):
                     else:
                         w_lb_h = temp_inputs['w_lb_h']
                     p2_psia = temp_inputs.get('p2_psia', ATMOSPHERIC_PSIA)
-                    if vtype == 'pilot':
+                    sizing_method = temp_inputs.get('sizing_method', '')
+                    if "Annex B" in sizing_method and temp_inputs.get('composition'):
+                        atm_psia = temp_inputs.get('atm_psia', ATMOSPHERIC_PSIA)
+                        set_psig = temp_inputs.get('set_pressure_psig')
+                        if not set_psig or set_psig <= 0:
+                            set_psig = max(p - atm_psia, 0.0) / (1.0 + op_pct / 100.0)
+                        kb_annex = 1.0 if vtype == 'pilot' else get_kb(p2_psia, set_psig, vtype, op_pct, atm_psia)
+                        kd_annex = PILOT_KD_GAS if vtype == 'pilot' else PRELIM_KD_GAS
+                        res = calculate_direct_integration_area(
+                            composition=temp_inputs['composition'],
+                            w_lb_h=w_lb_h,
+                            p1_psia=p,
+                            p2_psia=p2_psia,
+                            t1_rankine=temp_inputs['t_rankine'],
+                            kd=kd_annex,
+                            kb=kb_annex,
+                            kc=kc,
+                            num_valves=num_v,
+                            fraction_type=temp_inputs.get('fraction_type', 'mole'),
+                            eos=temp_inputs.get('eos', 'HEOS'),
+                        )
+                    elif vtype == 'pilot':
                         res = calculate_pilot_gas_area(
                             w_lb_h, p, p2_psia, temp_inputs['t_rankine'],
                             temp_inputs['z'], temp_inputs['mw'], temp_inputs['k'],
@@ -631,12 +656,59 @@ class GraphCalcWorker(QThread):
                         )
                     a_vals.append(res['Required_Area_sqin'])
                 elif "Two-Phase" in self.tab_name:
-                    omega = calculate_omega_flashing(temp_inputs['v0'], temp_inputs['v9'])
-                    res = calculate_two_phase_area(
-                        temp_inputs['w_lb_h'], p, temp_inputs['p_back_psia'],
-                        temp_inputs['v0'], omega, temp_inputs.get('kd', 0.85),
-                        kc=kc, num_valves=num_v,
-                    )
+                    regime = temp_inputs.get('regime', 'flashing')
+                    kd_tp = temp_inputs.get('kd', 0.85)
+                    p_back = temp_inputs['p_back_psia']
+                    if regime == 'non_flashing':
+                        res = calculate_two_phase_non_flashing_area(
+                            w_lb_h=temp_inputs['w_lb_h'], p0_psia=p, p_back_psia=p_back,
+                            x0=temp_inputs['x0'],
+                            rho_g0_lb_ft3=temp_inputs['rho_g0_lb_ft3'],
+                            rho_l0_lb_ft3=temp_inputs['rho_l0_lb_ft3'],
+                            k=temp_inputs.get('k', 1.4),
+                            kd=kd_tp, num_valves=num_v,
+                        )
+                    elif regime == 'close_boiling':
+                        res = calculate_two_phase_close_boiling_area(
+                            w_lb_h=temp_inputs['w_lb_h'], p0_psia=p, p_back_psia=p_back,
+                            t0_rankine=temp_inputs['t0_rankine'], x0=temp_inputs['x0'],
+                            rho_v0_lb_ft3=temp_inputs['rho_v0_lb_ft3'],
+                            rho_l0_lb_ft3=temp_inputs['rho_l0_lb_ft3'],
+                            cp_l_btu_lb_r=temp_inputs['cp_l_btu_lb_r'],
+                            h_vl0_btu_lb=temp_inputs['h_vl0_btu_lb'],
+                            kd=kd_tp, num_valves=num_v,
+                        )
+                    elif regime == 'subcooled':
+                        rho1 = temp_inputs['rho1_lb_ft3']
+                        q_gpm = temp_inputs.get('q_gpm') or (temp_inputs['w_lb_h'] / (rho1 * 8.02083333))
+                        res = calculate_subcooled_flashing_area_usc(
+                            q_gpm=q_gpm, p1_psia=p, p2_psia=p_back,
+                            ps_psia=temp_inputs['ps_psia'],
+                            rho1_lb_ft3=rho1,
+                            rho9_lb_ft3=temp_inputs['rho9_lb_ft3'],
+                            kd=kd_tp, kc=kc, num_valves=num_v,
+                        )
+                    elif regime == 'non_condensable':
+                        res = calculate_two_phase_non_condensable_area(
+                            w_lb_h=temp_inputs['w_lb_h'], p0_psia=p, p_back_psia=p_back,
+                            t0_rankine=temp_inputs['t0_rankine'], x0=temp_inputs['x0'],
+                            rho_vg0_lb_ft3=temp_inputs['rho_vg0_lb_ft3'],
+                            rho_v0_lb_ft3=temp_inputs['rho_v0_lb_ft3'],
+                            rho_l0_lb_ft3=temp_inputs['rho_l0_lb_ft3'],
+                            cp_l_btu_lb_r=temp_inputs['cp_l_btu_lb_r'],
+                            h_vl0_btu_lb=temp_inputs['h_vl0_btu_lb'],
+                            pv0_psia=temp_inputs['pv0_psia'],
+                            pg0_psia=temp_inputs['pg0_psia'],
+                            k=temp_inputs.get('k', 1.4),
+                            kd=kd_tp, num_valves=num_v,
+                        )
+                    else:
+                        omega = calculate_omega_flashing(temp_inputs['v0'], temp_inputs['v9'])
+                        res = calculate_two_phase_area(
+                            temp_inputs['w_lb_h'], p, p_back,
+                            temp_inputs['v0'], omega, kd_tp,
+                            kc=kc, num_valves=num_v,
+                        )
                     a_vals.append(res['Required_Area_sqin'])
                 elif "Fire (Unwetted)" in self.tab_name:
                     a_req, _ = calculate_fire_unwetted_area(

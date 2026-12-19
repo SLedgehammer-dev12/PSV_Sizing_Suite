@@ -1925,10 +1925,14 @@ class TestThermoImprovements(unittest.TestCase):
         from core.piping import check_outlet_rule
         passes_conv, _ = check_outlet_rule(20.0, 100.0, valve_type="conventional")
         self.assertFalse(passes_conv)
+        passes_conv_fire, _ = check_outlet_rule(20.0, 100.0, valve_type="conventional", overpressure_pct=21.0)
+        self.assertTrue(passes_conv_fire)
         passes_bb, _ = check_outlet_rule(20.0, 100.0, valve_type="balanced_bellows")
         self.assertTrue(passes_bb)
         passes_bb40, _ = check_outlet_rule(40.0, 100.0, valve_type="balanced_bellows")
-        self.assertFalse(passes_bb40)
+        self.assertTrue(passes_bb40)
+        passes_bb55, _ = check_outlet_rule(55.0, 100.0, valve_type="balanced_bellows")
+        self.assertFalse(passes_bb55)
         passes_pilot, _ = check_outlet_rule(40.0, 100.0, valve_type="pilot")
         self.assertTrue(passes_pilot)
 
@@ -2784,6 +2788,139 @@ class TestPhase7AuditRemediations(unittest.TestCase):
             self.assertEqual(db_dlg.tag_combo.count(), 1)
             self.assertEqual(db_dlg.table.rowCount(), 1)
             db_dlg.close()
+
+
+class TestPhase8DeepAuditRemediations(unittest.TestCase):
+    """Regression tests for Phase 1-3 deep audit remediations (core, API, UI, 3D)."""
+
+    def test_api521_fire_env_factors_water_spray_and_depressuring_are_unity(self):
+        from core.fire_scenarios import get_env_factor
+        self.assertEqual(get_env_factor("Water spray (sprinkler)"), 1.0)
+        self.assertEqual(get_env_factor("Depressuring and emptying facility"), 1.0)
+
+    def test_subcooled_low_subcooling_non_flashing_p2_ge_ps(self):
+        from core.advanced_sizing import area_relief_2phase_subcooled
+        # Low-subcooling (eta_s = 0.92 >= eta_st) with P2 = 9.9 >= Ps = 9.2 bara:
+        # Must use incompressible liquid flux G = sqrt(2 * rho1 * (P1 - P2)), never explode.
+        res = area_relief_2phase_subcooled(
+            q_l_min=100.0, p1_bara=10.0, p2_bara=9.9, ps_bara=9.2,
+            rho1_kg_m3=800.0, rho9_kg_m3=500.0,
+        )
+        expected_g = math.sqrt(2.0 * 800.0 * (10.0 - 9.9) * 1e5)
+        self.assertAlmostEqual(res["Mass_Flux_G_kg_s_m2"], expected_g, delta=1e-3)
+        self.assertFalse(res["Critical_Flow"])
+        self.assertEqual(res["Flow_Type"], "SUBCRITICAL")
+
+    def test_default_steel_roughness_is_0_0018_inches(self):
+        from core.constants import DEFAULT_STEEL_ROUGHNESS_IN
+        from core.models import PipingInletInput
+        self.assertAlmostEqual(DEFAULT_STEEL_ROUGHNESS_IN, 0.0018, places=6)
+        inp = PipingInletInput(
+            flow_gpm=100.0, fluid_density_lb_ft3=62.4, viscosity_cp=1.0,
+            pipe_id_in=4.0, pipe_length_ft=20.0, set_pressure_psig=100.0,
+        )
+        self.assertAlmostEqual(inp.roughness_in, 0.0018, places=6)
+
+    def test_pilot_liquid_kv_converges_for_multiple_valves_and_uniform_keys(self):
+        from core.valve_types import calculate_pilot_liquid_area, calculate_pilot_gas_area
+        from core.liquid_relief import calculate_liquid_relief_area
+        res_liq = calculate_pilot_liquid_area(
+            q_gpm=8000.0, p1_psia=100.0, p2_psia=20.0, g=0.9, mu_cp=500.0
+        )
+        self.assertEqual(res_liq["Selected_Orifice_Letter"], "Multiple Valves Required")
+        self.assertTrue(res_liq["Orifice_Iteration_Converged"])
+        for key in ("Required_Area_sqin", "Required_Area_No_Visc_sqin", "Kp", "Kw", "Valve_Type"):
+            self.assertIn(key, res_liq)
+
+        res_std = calculate_liquid_relief_area(
+            q_gpm=100.0, p1_psia=100.0, p2_psia=20.0, g=1.0, mu_cp=1.0
+        )
+        self.assertIn("Required_Area_sqin", res_std)
+        self.assertAlmostEqual(res_std["Required_Area_sqin"], res_std["Required_Area_Final_sqin"])
+
+        res_gas = calculate_pilot_gas_area(
+            w_lb_h=10000.0, p1_psia=200.0, p2_psia=20.0, t_rankine=600.0, z=0.95, mw=28.0, k=1.4
+        )
+        self.assertIn("Critical_Pressure_psia", res_gas)
+        self.assertIn("Orifice_Loading_Pct", res_gas)
+
+    def test_api_deep_audit_fixes(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+        client = TestClient(app)
+
+        # Invalid orifice letter returns 422 instead of silent fallback to G
+        r_geo = client.get("/api/v1/geometry/3d/INVALID?format=json")
+        self.assertEqual(r_geo.status_code, 422)
+
+        # Pilot kb-curve returns kb=1.0 instead of balanced bellows curve
+        r_kb = client.get("/api/v1/kb-curve?valve_type=pilot")
+        self.assertEqual(r_kb.status_code, 200)
+        self.assertEqual(r_kb.json().get("kb"), 1.0)
+
+        # Fire wetted balanced bellows computes Kb via get_kb (21% fire curve = 1.0 up to 50% BP)
+        r_fw = client.post("/api/v1/fire-wetted", json={
+            "a_wetted_sqft": 500.0, "f_factor": 1.0, "heat_of_vap_btu_lb": 150.0,
+            "p1_psia": 150.0, "p2_psia": 70.0, "t_rankine": 600.0,
+            "z": 0.9, "mw": 28.0, "k": 1.3, "valve_type": "balanced_bellows",
+        })
+        self.assertEqual(r_fw.status_code, 200)
+        self.assertAlmostEqual(r_fw.json()["Kb"], 1.0, places=4)
+
+        # Gas relief balanced bellows with set_pressure_psig applies Fig. 31 10% curve Kb < 1.0
+        r_gas_bb = client.post("/api/v1/gas-relief", json={
+            "w_lb_h": 10000.0, "p1_psia": 124.7, "p2_psia": 59.7,
+            "t_rankine": 600.0, "z": 0.9, "mw": 28.0, "k": 1.3,
+            "valve_type": "balanced_bellows", "set_pressure_psig": 100.0,
+        })
+        self.assertEqual(r_gas_bb.status_code, 200)
+        self.assertLess(r_gas_bb.json()["Kb"], 1.0)
+
+    def test_3d_geometry_cutaway_flanges_and_pilot_connection(self):
+        from core.geometry_3d import build_psv_3d_mesh, API_526_FLANGE_DIMS
+        from core.valve_selection import API_526_DESIGNATIONS
+
+        # Orifice R outlet flange must never protrude below inlet mounting plane (z = -h_in)
+        mesh_r = build_psv_3d_mesh(orifice_letter="R", valve_type="conventional", cutaway=False)
+        h_in_r = mesh_r["dimensions_mm"]["center_to_inlet_mm"]
+        out_flange = next(p for p in mesh_r["parts"] if p["name"] == "outlet_flange")
+        self.assertGreaterEqual(float(out_flange["vertices"][:, 2].min()), -h_in_r)
+
+        # Cutaway on vertical valve_body must leave (+X, -Y) front-right open (no vertices with x>0 and y<0)
+        mesh_cut = build_psv_3d_mesh(orifice_letter="G", valve_type="conventional", cutaway=True)
+        body = next(p for p in mesh_cut["parts"] if p["name"] == "valve_body")
+        verts = body["vertices"]
+        front_right_mask = (verts[:, 0] > 1.0) & (verts[:, 1] < -1.0)
+        self.assertFalse(bool(front_right_mask.any()))
+
+        # Pilot valve must include pilot_sensing_manifold connecting pilot_control_block
+        mesh_pilot = build_psv_3d_mesh(orifice_letter="G", valve_type="pilot")
+        part_names = {p["name"] for p in mesh_pilot["parts"]}
+        self.assertIn("pilot_sensing_manifold", part_names)
+
+        # API 526 flange table covers every orifice in API_526_DESIGNATIONS
+        self.assertEqual(set(API_526_FLANGE_DIMS.keys()), set(API_526_DESIGNATIONS.keys()))
+
+    def test_graph_calc_worker_handles_non_flashing_two_phase_regime(self):
+        from desktop.workers import GraphCalcWorker
+        worker = GraphCalcWorker("Two-Phase Relief", {
+            "regime": "non_flashing",
+            "w_lb_h": 50000.0,
+            "p0_psia": 150.0,
+            "p_back_psia": 15.0,
+            "x0": 0.2,
+            "rho_g0_lb_ft3": 0.4,
+            "rho_l0_lb_ft3": 55.0,
+            "k": 1.3,
+            "kd": 0.85,
+        })
+        captured = {}
+        worker.finished.connect(lambda p, a, b: captured.update({"p": p, "a": a, "b": b}))
+        worker.error.connect(lambda e: captured.update({"err": e}))
+        worker.run()
+        self.assertNotIn("err", captured)
+        self.assertEqual(len(captured.get("a", [])), 40)
+
 
 
 if __name__ == "__main__":

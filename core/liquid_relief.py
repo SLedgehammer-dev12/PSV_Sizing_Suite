@@ -170,7 +170,8 @@ def calculate_liquid_relief_area(
         kp_basis = "Not used in certified liquid service (5.8, Eq 32)"
         delta_p = p1_psia - p2_psia
     else:
-        kd = NONCERTIFIED_KD_LIQUID
+        if kd is None:
+            kd = NONCERTIFIED_KD_LIQUID
         if set_pressure_psig is not None and set_pressure_psig > 0:
             ps_psig = set_pressure_psig
         else:
@@ -244,6 +245,7 @@ def calculate_liquid_relief_area(
         'Kp': kp,
         'Kw': kw,
         'Overpressure_Pct': overpressure_pct,
+        'Required_Area_sqin': a_req_final_per_valve,
         'Required_Area_Final_sqin': a_req_final_per_valve,
         'Selected_Orifice_Letter': final_letter,
         'Selected_Orifice_Area_sqin': final_selected_area,

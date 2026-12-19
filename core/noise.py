@@ -67,16 +67,16 @@ def calculate_noise_level(w_lb_h, k, mw, t_rankine, distance_ft, num_valves=1, a
         Acoustic_Power_Watts
         Acoustic_Efficiency
     """
-    if w_lb_h <= 0:
-        raise ValueError("Mass flow rate must be positive.")
-    if distance_ft <= 0:
-        raise ValueError("Distance must be positive.")
-    if k <= 0 or mw <= 0 or t_rankine <= 0 or z <= 0:
-        raise ValueError("k, MW, temperature and Z must be positive.")
-    if num_valves <= 0:
+    if not (math.isfinite(w_lb_h) and w_lb_h > 0):
+        raise ValueError("Mass flow rate must be finite and positive.")
+    if not (math.isfinite(distance_ft) and distance_ft > 0):
+        raise ValueError("Distance must be finite and positive.")
+    if not all(math.isfinite(v) and v > 0 for v in (k, mw, t_rankine, z)):
+        raise ValueError("k, MW, temperature and Z must be finite and positive.")
+    if not (math.isfinite(num_valves) and num_valves > 0):
         raise ValueError("Number of valves must be positive.")
-    if acoustic_efficiency is not None and acoustic_efficiency <= 0:
-        raise ValueError("Acoustic efficiency must be positive.")
+    if acoustic_efficiency is not None and not (math.isfinite(acoustic_efficiency) and acoustic_efficiency > 0):
+        raise ValueError("Acoustic efficiency must be finite and positive.")
 
     a_ft_s = calculate_sonic_velocity_fps(k, mw, t_rankine, z=z)
     a_m_s = a_ft_s * FT_TO_M

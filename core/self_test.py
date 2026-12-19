@@ -197,9 +197,9 @@ def run_benchmark_suite() -> Dict[str, Any]:
         _eval_case(
             "BM-13",
             "Compressible Fanno Pipe Pressure Drop",
-            "API 520 Part II §4.2.1 (Fanno)",
+            "API 520 Part II §4.2.1 (Fanno, commercial steel e=0.0018 in)",
             "psi",
-            0.21040,
+            0.28696,
             0.1,
             lambda: calculate_compressible_pipe_drop(
                 10000.0, 200.0, 560.0, 28.97, 1.4, pipe_id_in=4.0, pipe_length_ft=50.0

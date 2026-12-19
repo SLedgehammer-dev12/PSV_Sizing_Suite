@@ -7,7 +7,7 @@ API 520 Part II limits:
 """
 import math
 from typing import Any, Dict, List, Optional, Tuple
-from .constants import R_PSIA_FT3_LBMOL_R
+from .constants import R_PSIA_FT3_LBMOL_R, DEFAULT_STEEL_ROUGHNESS_IN
 from .validation import validate_piping_inputs, validate_non_negative, validate_positive, ValidationError
 
 # Speed of sound in gas: a = sqrt(k * Z * R * T * g_c / MW)
@@ -44,17 +44,20 @@ def darcy_friction_factor(re: float, epsilon_d: float) -> float:
     -------
     Darcy friction factor f
     """
-    if re <= 0:
+    if not math.isfinite(re) or re <= 0:
         return 0.0
     if re < 2100:
         return 64.0 / re
+    # Guard against physically impossible roughness ratio epsilon_d >= 3.7
+    eff_eps_d = min(max(epsilon_d, 0.0), 0.5)
     # Colebrook-White (iterative)
     f = 0.02
     for _ in range(20):
-        lhs = 1.0 / math.sqrt(f)
         rhs = -2.0 * math.log10(
-            (epsilon_d / 3.7) + (2.51 / (re * math.sqrt(f)))
+            (eff_eps_d / 3.7) + (2.51 / (re * math.sqrt(f)))
         )
+        if rhs <= 0 or not math.isfinite(rhs):
+            break
         f_new = 1.0 / (rhs * rhs)
         if abs(f_new - f) < 1e-8:
             break
@@ -71,7 +74,7 @@ def calculate_inlet_pressure_drop(
     fittings_90deg: int = 0,
     fittings_45deg: int = 0,
     gate_valves: int = 0,
-    roughness_in: float = 0.00015,
+    roughness_in: float = DEFAULT_STEEL_ROUGHNESS_IN,
     flow_rate_lb_h: Optional[float] = None,
     entrance_k: float = 0.0,
 ) -> Dict[str, float]:
@@ -254,11 +257,13 @@ def check_outlet_rule(
     back_pressure_psi: float,
     set_pressure_psig: float,
     valve_type: str = "conventional",
+    overpressure_pct: float = 10.0,
 ) -> Tuple[bool, float]:
     """
-    Check if built-up back pressure is within API 520 Part II limits.
-    (Conventional: <=10%, Balanced Bellows: <=30%, Pilot: <=50%).
-    
+    Check if back pressure is within API 520 Part I/II limits.
+    (Conventional: <= allowable overpressure [10% normal, 21% fire],
+     Balanced Bellows: <= 50% per API 520 §5.3.3.2.3, Pilot: <= 50%).
+
     Returns
     -------
     (passes: bool, back_pressure_pct: float)
@@ -266,7 +271,10 @@ def check_outlet_rule(
     if set_pressure_psig <= 0:
         return False, 0.0
     bp_pct = (back_pressure_psi / set_pressure_psig) * 100.0
-    limit_pct = 50.0 if valve_type == "pilot" else (30.0 if valve_type == "balanced_bellows" else 10.0)
+    if valve_type in ("pilot", "balanced_bellows"):
+        limit_pct = 50.0
+    else:
+        limit_pct = max(float(overpressure_pct), 10.0)
     return bp_pct <= limit_pct, bp_pct
 
 
@@ -290,7 +298,7 @@ def calculate_compressible_pipe_drop(
     fittings_90deg: int = 0,
     fittings_45deg: int = 0,
     gate_valves: int = 0,
-    roughness_in: float = 0.00015,
+    roughness_in: float = DEFAULT_STEEL_ROUGHNESS_IN,
     entrance_k: float = 0.0,
 ) -> Dict[str, Any]:
     """
@@ -302,8 +310,8 @@ def calculate_compressible_pipe_drop(
     validate_positive(t_rankine, "Temperature (Rankine)")
     validate_positive(mw, "Molecular Weight (MW)")
     validate_positive(z, "Compressibility (Z)")
-    if k <= 1.0:
-        raise ValidationError(f"Specific heat ratio k must be > 1.0 (got {k})")
+    if not math.isfinite(k) or k <= 1.0:
+        raise ValidationError(f"Specific heat ratio k must be finite and > 1.0 (got {k})")
 
     rho_in = (p_in_psia * mw) / (z * R_PSIA_FT3_LBMOL_R * t_rankine)
     validate_piping_inputs(

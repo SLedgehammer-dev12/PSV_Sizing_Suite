@@ -3,7 +3,7 @@ import {
   Card, Form, InputNumber, Button, Row, Col, Statistic,
   Table, Alert, Divider, Space, message,
 } from 'antd';
-import { calculateLiquidRelief, getValvesSafe, downloadGeometry3D } from '../api';
+import { calculateLiquidRelief, getValvesSafe, downloadGeometry3D, extractApiError } from '../api';
 
 function LiquidReliefForm() {
   const [form] = Form.useForm();
@@ -27,7 +27,7 @@ function LiquidReliefForm() {
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Calculation failed');
+      message.error(extractApiError(err, 'Calculation failed'));
     } finally {
       setLoading(false);
     }
@@ -55,7 +55,7 @@ function LiquidReliefForm() {
               <InputNumber min={1} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="p2_psia" label="Back Pressure P2 (psia)" rules={[{ required: true }]}>
-              <InputNumber min={0} style={{ width: '100%' }} />
+              <InputNumber min={0.01} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="g" label="Specific Gravity (G)" tooltip="Water = 1.0; light hydrocarbons 0.5–0.85" rules={[{ required: true }]}>
               <InputNumber min={0.01} step={0.1} style={{ width: '100%' }} />
@@ -101,7 +101,7 @@ function LiquidReliefForm() {
             </Card>
             <Divider />
             <Card title={`Vendor Valves (${valves.length} found)`} variant="outlined">
-              <Table dataSource={valves} columns={valveColumns} rowKey="model_code"
+              <Table dataSource={valves} columns={valveColumns} rowKey={(r, i) => `${r.model_code}-${i}`}
                 size="small" pagination={{ pageSize: 5 }} />
             </Card>
           </>

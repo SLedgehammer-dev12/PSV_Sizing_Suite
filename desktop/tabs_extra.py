@@ -58,7 +58,7 @@ class FireWettedTab(BaseCalcTab):
         attach_numeric_validator(self.mw_input, 1.0, 1000.0, allow_zero=False, tip="Buhar molekul agirligi MW")
 
         self.k_input = QLineEdit("1.3")
-        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozguel isi orani k = Cp/Cv")
+        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozgul isi orani k = Cp/Cv")
 
         self.f_input = QLineEdit("1.0")
         attach_numeric_validator(self.f_input, 0.0, 2.0, allow_zero=True, tip="API 521 Cevre Faktoru F: 1.0 (ciplak), 0.3 (yalitimli), 0.03 (toprak alti)")
@@ -98,7 +98,7 @@ class FireWettedTab(BaseCalcTab):
 
         grid.addWidget(QLabel("Molekul Agirligi (MW):"), 3, 0)
         grid.addWidget(self.mw_input, 3, 1)
-        grid.addWidget(QLabel("Ozguel Isi Orani (k):"), 3, 2)
+        grid.addWidget(QLabel("Ozgul Isi Orani (k):"), 3, 2)
         grid.addWidget(self.k_input, 3, 3)
 
         grid.addWidget(QLabel("Cevre Faktoru (F):"), 4, 0)
@@ -219,8 +219,8 @@ class FireUnwettedTab(BaseCalcTab):
         form_layout.addRow("Duvar Sicakligi Tw (°R):", self.twall_input)
 
         self.k_input = QLineEdit("1.2")
-        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozguel isi orani k = Cp/Cv")
-        form_layout.addRow("Ozguel Isi Orani (k):", self.k_input)
+        attach_numeric_validator(self.k_input, 1.001, 2.5, allow_zero=False, tip="Ozgul isi orani k = Cp/Cv")
+        form_layout.addRow("Ozgul Isi Orani (k):", self.k_input)
 
         input_group.setLayout(form_layout)
         self.main_layout.insertWidget(0, input_group)

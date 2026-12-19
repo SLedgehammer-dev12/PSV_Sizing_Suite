@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Card, Form, InputNumber, Button, Row, Col, Statistic, Alert, message,
 } from 'antd';
-import { calculateCompressiblePipe } from '../api';
+import { calculateCompressiblePipe, extractApiError } from '../api';
 
 function PipingCheckForm() {
   const [form] = Form.useForm();
@@ -27,7 +27,7 @@ function PipingCheckForm() {
       setResult(res);
       message.success('Fanno piping check completed');
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Piping calculation failed');
+      message.error(extractApiError(err, 'Piping calculation failed'));
     } finally {
       setLoading(false);
     }

@@ -81,11 +81,12 @@ class BaseCalcTab(QWidget):
         self.last_inputs = None
         self.last_res = None
         self.clear_warning()
-        self.res_area.setText("-")
-        self.res_orifice.setText("-")
+        for attr_name in dir(self):
+            if attr_name.startswith("res_"):
+                lbl = getattr(self, attr_name, None)
+                if isinstance(lbl, QLabel):
+                    lbl.setText("" if attr_name == "res_note" else "-")
         self.res_orifice.setStyleSheet("color: #1E3A5F; font-weight: bold;")
-        self.res_loading.setText("-")
-        self.res_rated_flow.setText("-")
         self.nonstd_area_input.blockSignals(True)
         self.nonstd_area_input.clear()
         self.nonstd_area_input.blockSignals(False)
@@ -285,9 +286,22 @@ class BaseCalcTab(QWidget):
         pass
 
     def _start_worker(self, worker):
+        if not hasattr(self, "_retired_workers"):
+            self._retired_workers = []
         prev = getattr(self, "worker", None)
         if prev is not None and prev.isRunning():
-            prev.wait(2000)
+            try:
+                prev.finished.disconnect(self.on_calc_success)
+            except Exception:
+                pass
+            try:
+                prev.error.disconnect(self.on_calc_error)
+            except Exception:
+                pass
+            if not prev.wait(2000):
+                # Keep Python reference alive until OS thread exits to avoid Qt SIGABRT
+                self._retired_workers.append(prev)
+                prev.finished.connect(lambda w=prev: self._retired_workers.remove(w) if w in self._retired_workers else None)
         self.worker = worker
         self.worker.finished.connect(self.on_calc_success)
         self.worker.error.connect(self.on_calc_error)
@@ -300,8 +314,8 @@ class BaseCalcTab(QWidget):
         self.last_res = res
         self._set_post_calc_actions_enabled(True)
         self._check_result_warnings(res)
-        self.update_result_units()
         self._update_extra_results(res)
+        self.update_result_units()
         svc_kind = "liquid" if ("Liquid" in self.tab_name or "Thermal" in self.tab_name) else "gas"
         self.vendor_table_widget.update_valves(
             res['Selected_Orifice_Letter'],

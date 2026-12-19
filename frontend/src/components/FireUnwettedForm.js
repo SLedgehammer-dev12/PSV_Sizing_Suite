@@ -3,7 +3,7 @@ import {
   Card, Form, InputNumber, Button, Row, Col, Statistic,
   Table, Alert, Divider, Space, message,
 } from 'antd';
-import { calculateFireUnwetted, getValvesSafe, downloadGeometry3D } from '../api';
+import { calculateFireUnwetted, getValvesSafe, downloadGeometry3D, extractApiError } from '../api';
 
 function FireUnwettedForm() {
   const [form] = Form.useForm();
@@ -33,7 +33,7 @@ function FireUnwettedForm() {
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Calculation failed');
+      message.error(extractApiError(err, 'Calculation failed'));
     } finally {
       setLoading(false);
     }

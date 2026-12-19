@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Card, Form, InputNumber, Select, Button, Row, Col, Statistic, Alert, Space, message,
 } from 'antd';
-import { convertUnits } from '../api';
+import { convertUnits, extractApiError } from '../api';
 
 const UNIT_CATEGORIES = {
   Pressure: ['barg', 'psia', 'bara'],
@@ -39,7 +39,7 @@ function UnitConverterPanel() {
       });
       setConverted(res);
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Conversion failed');
+      message.error(extractApiError(err, 'Conversion failed'));
     } finally {
       setLoading(false);
     }

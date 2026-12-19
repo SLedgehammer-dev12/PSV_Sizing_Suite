@@ -1,6 +1,7 @@
 import math
 from .constants import (
     KD_MIN, KD_MAX, KW_MIN, KW_MAX, KP_MIN, KP_MAX, Z_MIN, Z_MAX, K_MIN, K_MAX, F_FACTOR_MIN, F_FACTOR_MAX,
+    DEFAULT_STEEL_ROUGHNESS_IN,
 )
 
 class ValidationError(ValueError):
@@ -108,7 +109,7 @@ def validate_blowby_inputs(assumed_flow_kg_h, nominal_cv, calculated_cv_at_blowb
 
 def validate_piping_inputs(fluid_density_lb_ft3, viscosity_cp, pipe_id_in,
                            pipe_length_ft, fittings_90deg=0, fittings_45deg=0,
-                           gate_valves=0, roughness_in=0.00015):
+                           gate_valves=0, roughness_in=DEFAULT_STEEL_ROUGHNESS_IN):
     validate_positive(fluid_density_lb_ft3, "Fluid Density")
     validate_positive(viscosity_cp, "Viscosity")
     validate_positive(pipe_id_in, "Pipe Inner Diameter")

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Card, Button, Table, Tag, Space, Alert, Divider, message } from 'antd';
-import { API_BASE, getSelfTest } from '../api';
+import { API_BASE, getSelfTest, extractApiError } from '../api';
 
 function SelfTestAndApiPanel() {
   const [loading, setLoading] = useState(false);
@@ -12,7 +12,7 @@ function SelfTestAndApiPanel() {
       const data = await getSelfTest();
       setReport(data);
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Self-test endpoint unreachable');
+      message.error(extractApiError(err, 'Self-test endpoint unreachable'));
     } finally {
       setLoading(false);
     }

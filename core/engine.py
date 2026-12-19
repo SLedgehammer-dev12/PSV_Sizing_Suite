@@ -11,11 +11,14 @@ every result under ``Result_Meta``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .constants import ATMOSPHERIC_PSIA, PRELIM_KD_GAS, PRELIM_KD_LIQUID, NONCERTIFIED_KD_LIQUID
+from .constants import (
+    ATMOSPHERIC_PSIA, PRELIM_KD_GAS, PRELIM_KD_LIQUID,
+    NONCERTIFIED_KD_LIQUID, DEFAULT_STEEL_ROUGHNESS_IN,
+)
 from .gas_relief import calculate_gas_relief_area
 from .liquid_relief import calculate_liquid_relief_area
 from .two_phase import calculate_two_phase_area, calculate_omega_flashing
@@ -37,6 +40,8 @@ ValveType = Literal["conventional", "balanced_bellows", "pilot"]
 
 class ReliefCase(BaseModel):
     """Canonical, interface-independent relief sizing case."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     service: ServiceType
 
@@ -91,12 +96,18 @@ class ReliefCase(BaseModel):
     fittings_90deg: int = Field(default=0, ge=0)
     fittings_45deg: int = Field(default=0, ge=0)
     gate_valves: int = Field(default=0, ge=0)
-    roughness_in: float = Field(default=0.00015, ge=0.0)
+    roughness_in: float = Field(default=DEFAULT_STEEL_ROUGHNESS_IN, ge=0.0)
     piping_density_lb_ft3: Optional[float] = Field(default=None, gt=0)
     piping_viscosity_cp: Optional[float] = Field(default=None, gt=0)
     piping_flow_gpm: Optional[float] = Field(default=None, gt=0)
     piping_flow_lb_h: Optional[float] = Field(default=None, gt=0)
     remote_sensing: bool = Field(default=False)
+
+    @model_validator(mode="after")
+    def _check_pressures(self):
+        if self.p2_psia >= self.p1_psia:
+            raise ValueError("p2_psia must be less than p1_psia")
+        return self
 
 
 def _require(value, name):
@@ -116,7 +127,7 @@ def _gas_kb(case: ReliefCase) -> Optional[float]:
     return None
 
 
-def _mixture_properties(case: ReliefCase, warnings) -> Dict[str, Any]:
+def _mixture_properties(case: ReliefCase, warnings) -> Tuple[float, Optional[float], float, List[str]]:
     """Resolve Z/MW/k from an optional gas composition (T3).
 
     Precedence per property: an explicitly non-default user value wins,
@@ -225,14 +236,17 @@ def _piping_assessment(case: ReliefCase, w_lb_h=None, q_gpm=None) -> Dict[str, A
             out["warnings"].append(f"Inlet piping: {rule['message']}")
         bp_gauge = max(case.p2_psia - case.atm_psia, 0.0)
         set_psig = case.set_pressure_psig
-        passes, bp_pct = check_outlet_rule(bp_gauge, set_psig, valve_type=case.valve_type)
+        passes, bp_pct = check_outlet_rule(
+            bp_gauge, set_psig, valve_type=case.valve_type,
+            overpressure_pct=case.overpressure_pct,
+        )
         out["summary"]["outlet_rule_pass"] = passes
         out["summary"]["backpressure_pct_of_set"] = round(bp_pct, 2)
         if not passes:
-            limit_pct = 50.0 if case.valve_type == "pilot" else (30.0 if case.valve_type == "balanced_bellows" else 10.0)
+            limit_pct = 50.0 if case.valve_type in ("pilot", "balanced_bellows") else max(float(case.overpressure_pct), 10.0)
             out["warnings"].append(
-                f"Built-up backpressure {bp_pct:.1f}% exceeds {limit_pct:.0f}% of set "
-                f"pressure (API 520 Part II outlet rule for {case.valve_type}) — engineering review required."
+                f"Total backpressure {bp_pct:.1f}% exceeds {limit_pct:.0f}% of set "
+                f"pressure (API 520 outlet backpressure limit for {case.valve_type}) — engineering review required."
             )
     else:
         out["warnings"].append(
@@ -277,19 +291,20 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
             kb_basis_steam = "Figure 31"
         else:
             kb_basis_steam = "Kb = 1.0"
+        kd_steam = case.kd if case.kd is not None else PRELIM_KD_GAS
         result = calculate_napier_steam_area(
             w_lb_h=w_steam,
             p1_psia=case.p1_psia,
             p2_psia=case.p2_psia,
             t_rankine=case.t_rankine,
-            kd=case.kd if case.kd is not None else PRELIM_KD_GAS,
+            kd=kd_steam,
             kb=kb_steam,
             kc=case.kc,
             num_valves=case.num_valves,
         )
         meta.update({
             "Method": "Napier steam (API 520 Part I 5.7, Eq 25)",
-            "Kd_Basis": "0.975 preliminary (steam)",
+            "Kd_Basis": f"{kd_steam} ({'certified' if case.kd is not None else 'preliminary steam'})",
             "Kb_Basis": kb_basis_steam,
             "Ksh_Basis": "API 520 Part I 10th ed. Table 12/13 superheat factor "
                          "(Ksh = 1.0 when saturated or temperature is not supplied)",
@@ -329,8 +344,12 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
             meta.update({
                 "Method": "Pilot-operated gas (API 520 Part I 5.6 + 7)",
                 "Kd_Basis": f"{kd_pilot} ({'certified' if case.kd is not None else 'pilot-operated API 520 Table 13'})",
-                "Kb_Basis": "Kb = 1.0 (pilot capacity independent of backpressure; "
-                            "subcritical F2 form takes no Kb term, as in Eq 16)",
+                "Kb_Basis": (
+                    f"Kb = {case.kb} (manual override)"
+                    if case.kb is not None
+                    else "Kb = 1.0 (pilot capacity independent of backpressure; "
+                         "subcritical F2 form takes no Kb term, as in Eq 16)"
+                ),
             })
             _merge_piping(case, meta, warnings, w_lb_h=w)
             return _wrap(result, meta, warnings)
@@ -339,6 +358,7 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
         if kb is None:
             warnings.append("No set pressure supplied; Kb = 1.0 assumed. Backpressure correction may be unconservative.")
             kb = 1.0
+            meta["Kb_Basis"] = "Kb = 1.0 (no set pressure supplied)"
         elif case.valve_type == "balanced_bellows":
             _, basis = select_kb_curve(case.overpressure_pct)
             meta["Kb_Basis"] = f"Figure 31 {basis} overpressure curve"
@@ -418,13 +438,17 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
                 "Kv_Basis": "Kv = 1.0 when mu <= 100 cP; Figure 38/Eq 34 otherwise",
             })
         else:
-            kd = NONCERTIFIED_KD_LIQUID
+            kd = case.kd if case.kd is not None else NONCERTIFIED_KD_LIQUID
             meta.update({
                 "Method": "Liquid, capacity NOT certified (API 520 Part I 5.9, Eq 42)",
-                "Kd_Basis": f"{NONCERTIFIED_KD_LIQUID} (required by 5.9)",
+                "Kd_Basis": f"{kd} ({'manual override' if case.kd is not None else 'required by 5.9'})",
                 "Kp_Basis": "Figure 39 (Kp = 1.0 at 25% overpressure)",
                 "Kv_Basis": "Kv = 1.0 when mu <= 100 cP",
             })
+            if case.kd is not None and abs(case.kd - NONCERTIFIED_KD_LIQUID) > 1e-6:
+                warnings.append(
+                    f"Explicit Kd={case.kd} overrides API 520 5.9 noncertified default ({NONCERTIFIED_KD_LIQUID})."
+                )
             warnings.append(
                 "Noncertified liquid sizing per 5.9 typically oversizes at 10% overpressure; "
                 "overpressures below 10% shall be avoided."

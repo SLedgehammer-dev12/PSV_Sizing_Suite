@@ -7,7 +7,8 @@ import matplotlib
 import numpy as np
 
 try:
-    matplotlib.use("Qt5Agg")
+    if matplotlib.get_backend().lower() != "qt5agg":
+        matplotlib.use("Qt5Agg")
     from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
     from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
     from matplotlib.figure import Figure
@@ -16,6 +17,7 @@ except Exception:
     logging.error("matplotlib 3D Qt5Agg import failed:\n%s", traceback.format_exc())
     raise
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -40,6 +42,7 @@ class PSVViewer3DWindow(QDialog):
         self.valve_type = valve_type or "conventional"
         self.tab_name = tab_name
         self.mesh = None
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
 
         self.setWindowTitle(f"3D PSV Modeli - Orifis {self.orifice_letter} ({self.valve_type})")
         self.resize(920, 720)
@@ -87,15 +90,20 @@ class PSVViewer3DWindow(QDialog):
         self.render_mesh()
 
     def render_mesh(self):
+        prev_elev = getattr(self.ax, "elev", 24) if hasattr(self, "ax") else 24
+        prev_azim = getattr(self.ax, "azim", -48) if hasattr(self, "ax") else -48
         cutaway = self.cutaway_check.isChecked()
         self.mesh = build_psv_3d_mesh(
             orifice_letter=self.orifice_letter,
             valve_type=self.valve_type,
             cutaway=cutaway,
         )
+        eff_letter = self.mesh["orifice_letter"]
+        title_suffix = f" - {self.tab_name}" if self.tab_name else ""
+        self.setWindowTitle(f"3D PSV Modeli - Orifis {eff_letter} ({self.mesh['valve_type']}){title_suffix}")
         dims = self.mesh["dimensions_mm"]
         self.info_label.setText(
-            f"Orifis: {self.mesh['orifice_letter']} | Tip: {self.mesh['valve_type']} | "
+            f"Orifis: {eff_letter} | Tip: {self.mesh['valve_type']} | "
             f"DN{int(dims['inlet_dn_mm'])} x DN{int(dims['outlet_dn_mm'])} mm | "
             f"Ucgen: {self.mesh['triangle_count']}"
         )
@@ -103,19 +111,26 @@ class PSVViewer3DWindow(QDialog):
         self.figure.clear()
         ax = self.figure.add_subplot(111, projection="3d")
         all_pts = []
+        all_tris = []
+        all_colors = []
         for part in self.mesh["parts"]:
             verts = part["vertices"]
             faces = part["faces"]
             all_pts.append(verts)
             tris = verts[faces]
-            poly = Poly3DCollection(
-                tris,
-                facecolors=part["color"],
-                edgecolors="#1c2833",
-                linewidths=0.25,
-                alpha=0.92,
-            )
-            ax.add_collection3d(poly)
+            all_tris.append(tris)
+            all_colors.extend([part["color"]] * len(tris))
+
+        # Single Poly3DCollection ensures global per-triangle Z-sorting across parts
+        merged_tris = np.vstack(all_tris)
+        poly = Poly3DCollection(
+            merged_tris,
+            facecolors=all_colors,
+            edgecolors="#1c2833",
+            linewidths=0.25,
+            alpha=0.94,
+        )
+        ax.add_collection3d(poly)
 
         pts = np.vstack(all_pts)
         mins = pts.min(axis=0)
@@ -125,11 +140,13 @@ class PSVViewer3DWindow(QDialog):
         ax.set_xlim(centers[0] - half_span, centers[0] + half_span)
         ax.set_ylim(centers[1] - half_span, centers[1] + half_span)
         ax.set_zlim(centers[2] - half_span, centers[2] + half_span)
+        if hasattr(ax, "set_box_aspect"):
+            ax.set_box_aspect((1, 1, 1))
         ax.set_xlabel("X [mm] (Outlet)")
         ax.set_ylabel("Y [mm]")
         ax.set_zlabel("Z [mm] (Inlet -> Bonnet)")
-        ax.set_title(f"PSV 3D Montaj Gorunumu - {self.mesh['orifice_letter']} ({self.mesh['valve_type']})")
-        ax.view_init(elev=24, azim=-48)
+        ax.set_title(f"PSV 3D Montaj Gorunumu - {eff_letter} ({self.mesh['valve_type']})")
+        ax.view_init(elev=prev_elev, azim=prev_azim)
         self.ax = ax
         self.canvas.draw()
 
@@ -146,9 +163,17 @@ class PSVViewer3DWindow(QDialog):
                 "PNG Files (*.png);;All Files (*)",
             )
         if path:
-            self.figure.savefig(path, dpi=150, bbox_inches="tight")
-            return path
+            try:
+                self.figure.savefig(path, dpi=150, bbox_inches="tight")
+                return path
+            except Exception as exc:
+                QMessageBox.critical(self, "Hata", f"PNG kaydedilemedi: {exc}")
         return None
+
+    def closeEvent(self, event):
+        if hasattr(self, "figure") and self.figure is not None:
+            self.figure.clear()
+        super().closeEvent(event)
 
     def save_stl(self, file_path=None):
         if not self.mesh:

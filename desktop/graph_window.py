@@ -6,7 +6,8 @@ import numpy as np
 import matplotlib
 
 try:
-    matplotlib.use('Qt5Agg')
+    if matplotlib.get_backend().lower() != 'qt5agg':
+        matplotlib.use('Qt5Agg')
     from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
     from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
     from matplotlib.figure import Figure
@@ -28,6 +29,7 @@ class PlotWindow(QDialog):
         self.setWindowTitle(f"Performans ve Hassasiyet Grafigi - {tab_name}")
         self.resize(900, 690)
         self.setStyleSheet(APP_STYLESHEET)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.tab_name = tab_name
         self.inputs = inputs
         self.results = results
@@ -85,13 +87,20 @@ class PlotWindow(QDialog):
                 or 0
             )
 
+            orifice_label = str(
+                self.results.get('res_orifice')
+                or self.results.get('Selected_Orifice_Letter')
+                or ''
+            )
+            has_single_orifice = selected_area > 0 and 'Multiple' not in orifice_label
+
             ax.plot(p_vals, a_vals, color="#1E3A5F", linewidth=2.4, label="Gerekli Kesit Alani (Required Area)")
 
-            if selected_area > 0:
+            if has_single_orifice:
                 ax.axhline(y=selected_area, color="#DC2626", linestyle="--", linewidth=1.8, label=f"Secilen API Orifis Alani ({selected_area:.4f} sq.in)")
                 a_arr = np.array(a_vals)
-                ax.fill_between(p_vals, a_arr, selected_area, where=(a_arr <= selected_area), color="#059669", alpha=0.12, label="Guvenlik Marji (Safety Margin)")
-                ax.fill_between(p_vals, a_arr, selected_area, where=(a_arr > selected_area), color="#DC2626", alpha=0.12, label="Tehlike Bolgesi (Undersized)")
+                ax.fill_between(p_vals, a_arr, selected_area, where=(a_arr <= selected_area), interpolate=True, color="#059669", alpha=0.12, label="Guvenlik Marji (Safety Margin)")
+                ax.fill_between(p_vals, a_arr, selected_area, where=(a_arr > selected_area), interpolate=True, color="#DC2626", alpha=0.12, label="Tehlike Bolgesi (Undersized)")
 
             calc_area = (
                 self.results.get('req_area_sqin')
@@ -128,8 +137,19 @@ class PlotWindow(QDialog):
 
     def closeEvent(self, event):
         w = getattr(self, "worker", None)
-        if w and w.isRunning():
-            w.wait(2000)
+        if w is not None:
+            try:
+                w.finished.disconnect(self.on_calc_finished)
+            except Exception:
+                pass
+            try:
+                w.error.disconnect(self.on_calc_error)
+            except Exception:
+                pass
+            if w.isRunning():
+                w.wait(2000)
+        if hasattr(self, "figure") and self.figure is not None:
+            self.figure.clear()
         super().closeEvent(event)
 
     def save_image(self):
@@ -138,7 +158,10 @@ class PlotWindow(QDialog):
             "PNG Files (*.png);;SVG Files (*.svg);;All Files (*)",
         )
         if path:
-            self.figure.savefig(path, dpi=150, bbox_inches="tight")
+            try:
+                self.figure.savefig(path, dpi=150, bbox_inches="tight")
+            except Exception as exc:
+                QMessageBox.critical(self, "Hata", f"Grafik kaydedilemedi: {exc}")
 
     def save_csv(self):
         if not self._last_p_vals:
@@ -148,8 +171,11 @@ class PlotWindow(QDialog):
             "CSV Files (*.csv);;All Files (*)",
         )
         if path:
-            with open(path, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(["Pressure_psia", "Required_Area_sqin"])
-                for p, a in zip(self._last_p_vals, self._last_a_vals):
-                    writer.writerow([f"{p:.6f}", f"{a:.6f}"])
+            try:
+                with open(path, "w", newline="", encoding="utf-8") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(["Pressure_psia", "Required_Area_sqin"])
+                    for p, a in zip(self._last_p_vals, self._last_a_vals):
+                        writer.writerow([f"{p:.6f}", f"{a:.6f}"])
+            except Exception as exc:
+                QMessageBox.critical(self, "Hata", f"CSV kaydedilemedi: {exc}")

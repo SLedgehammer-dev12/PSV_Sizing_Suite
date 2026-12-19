@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 import tempfile
@@ -9,22 +10,38 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
-# API 526 nominal dimensions: (inlet_dn_mm, outlet_dn_mm, center_to_inlet_mm, center_to_outlet_mm)
+from .constants import SQIN_TO_MM2
+from .valve_selection import API_ORIFICE_AREAS
+
+# API 526 nominal dimensions aligned with core/valve_selection.py API_526_DESIGNATIONS:
+# (inlet_dn_mm, outlet_dn_mm, center_to_inlet_mm, center_to_outlet_mm)
 API_526_FLANGE_DIMS: Dict[str, Tuple[float, float, float, float]] = {
-    "D": (25.0, 50.0, 105.0, 114.0),
-    "E": (25.0, 50.0, 105.0, 114.0),
-    "F": (40.0, 50.0, 124.0, 121.0),
-    "G": (40.0, 80.0, 124.0, 124.0),
-    "H": (50.0, 80.0, 130.0, 124.0),
-    "J": (80.0, 100.0, 156.0, 162.0),
-    "K": (80.0, 100.0, 156.0, 162.0),
-    "L": (100.0, 150.0, 179.0, 181.0),
-    "M": (100.0, 150.0, 178.0, 184.0),
-    "N": (100.0, 150.0, 197.0, 210.0),
-    "P": (100.0, 150.0, 181.0, 229.0),
-    "Q": (150.0, 200.0, 240.0, 241.0),
-    "R": (150.0, 250.0, 240.0, 267.0),
-    "T": (200.0, 250.0, 276.0, 279.0),
+    "D": (25.0, 50.0, 105.0, 114.0),     # 1 D 2
+    "E": (25.0, 50.0, 105.0, 114.0),     # 1 E 2
+    "F": (40.0, 50.0, 124.0, 121.0),     # 1.5 F 2
+    "G": (40.0, 80.0, 124.0, 124.0),     # 1.5 G 3
+    "H": (40.0, 80.0, 130.0, 124.0),     # 1.5 H 3
+    "J": (50.0, 80.0, 137.0, 124.0),     # 2 J 3
+    "K": (80.0, 100.0, 156.0, 162.0),    # 3 K 4
+    "L": (80.0, 100.0, 156.0, 165.0),    # 3 L 4
+    "M": (100.0, 150.0, 178.0, 184.0),   # 4 M 6
+    "N": (100.0, 150.0, 197.0, 210.0),   # 4 N 6
+    "P": (100.0, 150.0, 181.0, 229.0),   # 4 P 6
+    "Q": (150.0, 200.0, 240.0, 241.0),   # 6 Q 8
+    "R": (150.0, 200.0, 240.0, 241.0),   # 6 R 8
+    "T": (200.0, 250.0, 276.0, 279.0),   # 8 T 10
+}
+
+# ASME B16.5 Class 150 flange (outer_diameter_mm, thickness_mm) by nominal DN [mm]
+ASME_B165_CLASS150_DIMS: Dict[float, Tuple[float, float]] = {
+    25.0: (108.0, 14.3),
+    40.0: (127.0, 17.5),
+    50.0: (152.0, 19.1),
+    80.0: (191.0, 23.9),
+    100.0: (229.0, 23.9),
+    150.0: (279.0, 25.4),
+    200.0: (343.0, 28.6),
+    250.0: (406.0, 30.2),
 }
 
 
@@ -33,7 +50,19 @@ def _orthonormal_basis(axis: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.nda
     if norm <= 1e-12:
         raise ValueError("Cylinder axis length must be positive.")
     w = axis / norm
-    ref = np.array([1.0, 0.0, 0.0]) if abs(w[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    if abs(w[2]) > 0.9:
+        # Vertical (Z-aligned) parts: u = +X, v = +Y so cutaway t in (0, 1.5*pi)
+        # removes t in (1.5*pi, 2*pi) -> (+X, -Y) front-right quadrant.
+        u = np.array([1.0, 0.0, 0.0])
+        v = np.array([0.0, 1.0, 0.0])
+        return u, v, w
+    if abs(w[0]) > 0.9:
+        # Horizontal (X-aligned) outlet nozzle: u = -Y, v = +Z so cutaway
+        # removes (-Y, +Z) front-top quadrant aligned with isometric/front views.
+        u = np.array([0.0, 0.0, 1.0])
+        v = np.array([0.0, 1.0, 0.0])
+        return u, v, w
+    ref = np.array([1.0, 0.0, 0.0])
     u = np.cross(w, ref)
     u /= np.linalg.norm(u)
     v = np.cross(w, u)
@@ -57,8 +86,9 @@ def _cylinder_mesh(
     u, v, _ = _orthonormal_basis(a1 - a0)
 
     if cutaway:
-        # Leave front-right quadrant (+X, -Y) open for internal inspection
-        angles = np.linspace(0.5 * np.pi, 2.0 * np.pi, segments + 1)
+        # Leave front-right quadrant (+X, -Y) open for vertical parts and
+        # front-top (-Y, +Z) open for horizontal X-aligned outlet nozzle.
+        angles = np.linspace(0.0, 1.5 * np.pi, segments + 1)
     else:
         angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
 
@@ -103,20 +133,28 @@ def build_psv_3d_mesh(
     vtype = (valve_type or "conventional").lower()
 
     inlet_dn, outlet_dn, h_in, l_out = API_526_FLANGE_DIMS[letter]
+    in_od, in_ft = ASME_B165_CLASS150_DIMS.get(inlet_dn, (inlet_dn * 2.2, max(16.0, inlet_dn * 0.22)))
+    out_od, out_ft = ASME_B165_CLASS150_DIMS.get(outlet_dn, (outlet_dn * 1.8, max(18.0, outlet_dn * 0.16)))
     r_in = inlet_dn * 0.55
     r_out = outlet_dn * 0.55
-    r_in_flange = inlet_dn * 1.15
-    r_out_flange = outlet_dn * 1.05
-    flange_t = max(16.0, inlet_dn * 0.22)
-    body_r = max(r_in, r_out) * 1.35
+    r_in_flange = in_od * 0.5
+    r_out_flange = out_od * 0.5
+    flange_t = in_ft
+    out_flange_t = out_ft
+    body_r = min(max(r_in, r_out) * 1.25, h_in * 0.72)
+
+    # True API 520 orifice bore radius from effective area
+    orifice_area_mm2 = API_ORIFICE_AREAS.get(letter, 0.503) * SQIN_TO_MM2
+    r_orifice = math.sqrt(orifice_area_mm2 / math.pi)
+    r_disc = min(max(r_orifice * 1.25, r_orifice + 2.0), r_in * 0.92)
 
     parts_spec = [
         ("inlet_flange", "#34495e", (0.0, 0.0, -h_in), (0.0, 0.0, -h_in + flange_t), r_in_flange, r_in_flange, False),
         ("inlet_nozzle", "#5d6d7e", (0.0, 0.0, -h_in + flange_t), (0.0, 0.0, -body_r * 0.35), r_in, r_in, cutaway),
         ("valve_body", "#7f8c8d", (0.0, 0.0, -body_r * 0.55), (0.0, 0.0, body_r * 0.75), body_r, body_r * 0.92, cutaway),
-        ("disc_and_orifice", "#d4ac0d", (0.0, 0.0, -body_r * 0.35), (0.0, 0.0, body_r * 0.15), r_in * 0.78, r_in * 0.55, False),
-        ("outlet_nozzle", "#5d6d7e", (body_r * 0.7, 0.0, 0.0), (l_out - flange_t, 0.0, 0.0), r_out, r_out, cutaway),
-        ("outlet_flange", "#34495e", (l_out - flange_t, 0.0, 0.0), (l_out, 0.0, 0.0), r_out_flange, r_out_flange, False),
+        ("disc_and_orifice", "#d4ac0d", (0.0, 0.0, -body_r * 0.35), (0.0, 0.0, body_r * 0.15), r_disc, r_orifice, False),
+        ("outlet_nozzle", "#5d6d7e", (body_r * 0.7, 0.0, 0.0), (l_out - out_flange_t, 0.0, 0.0), r_out, r_out, cutaway),
+        ("outlet_flange", "#34495e", (l_out - out_flange_t, 0.0, 0.0), (l_out, 0.0, 0.0), r_out_flange, r_out_flange, False),
     ]
 
     if vtype == "balanced_bellows":
@@ -125,8 +163,12 @@ def build_psv_3d_mesh(
         parts_spec.append(("cap", "#2c3e50", (0.0, 0.0, bonnet_h), (0.0, 0.0, bonnet_h + flange_t * 1.6), body_r * 0.45, body_r * 0.35, False))
     elif vtype == "pilot":
         dome_h = body_r * 1.35
+        pilot_r = max(r_in * 0.42, 8.0)
+        pilot_x = -(body_r + pilot_r * 0.85)
         parts_spec.append(("pilot_dome", "#16a085", (0.0, 0.0, body_r * 0.75), (0.0, 0.0, dome_h), body_r * 0.72, body_r * 0.48, False))
-        parts_spec.append(("pilot_control_block", "#1abc9c", (-body_r * 1.25, 0.0, body_r * 0.1), (-body_r * 1.25, 0.0, dome_h * 0.95), r_in * 0.42, r_in * 0.42, False))
+        parts_spec.append(("pilot_control_block", "#1abc9c", (pilot_x, 0.0, body_r * 0.1), (pilot_x, 0.0, dome_h * 0.95), pilot_r, pilot_r, False))
+        # Structural manifold / sensing tube connecting pilot block to valve body
+        parts_spec.append(("pilot_sensing_manifold", "#148f77", (pilot_x, 0.0, body_r * 0.45), (-body_r * 0.85, 0.0, body_r * 0.45), pilot_r * 0.38, pilot_r * 0.38, False))
     else:
         bonnet_h = h_in * 1.35
         parts_spec.append(("bonnet_spring", "#2e86c1", (0.0, 0.0, body_r * 0.75), (0.0, 0.0, bonnet_h), body_r * 0.68, body_r * 0.46, cutaway))

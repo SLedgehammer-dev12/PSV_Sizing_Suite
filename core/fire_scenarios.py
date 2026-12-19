@@ -19,8 +19,10 @@ ENV_FACTORS = {
     "Insulated vessel (k <= 2 Btu/h/ft2/F)": 0.15,
     "Insulated vessel (k <= 1 Btu/h/ft2/F)": 0.075,
     "Insulated vessel (k <= 0.5 Btu/h/ft2/F)": 0.0375,
-    "Water spray (sprinkler)": 0.3,
-    "Depressuring and emptying facility": 0.3,
+    # API 521 (6th/7th ed.) Table 4 assigns F = 1.0 (no credit) for water spray
+    # and depressuring/emptying facilities on bare vessels.
+    "Water spray (sprinkler)": 1.0,
+    "Depressuring and emptying facility": 1.0,
     "Underground storage": 0.0,
 }
 

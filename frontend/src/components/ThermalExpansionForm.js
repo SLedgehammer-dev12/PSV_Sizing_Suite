@@ -3,7 +3,7 @@ import {
   Card, Form, InputNumber, Select, Button, Row, Col, Statistic,
   Table, Alert, Divider, Space, message,
 } from 'antd';
-import { calculateThermalExpansion, getValvesSafe, downloadGeometry3D } from '../api';
+import { calculateThermalExpansion, getValvesSafe, downloadGeometry3D, extractApiError } from '../api';
 
 function ThermalExpansionForm() {
   const [form] = Form.useForm();
@@ -41,7 +41,7 @@ function ThermalExpansionForm() {
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Calculation failed');
+      message.error(extractApiError(err, 'Calculation failed'));
     } finally {
       setLoading(false);
     }

@@ -158,12 +158,14 @@ def is_default_password(username):
 
 def get_hash(username):
     init_auth()
-    data = _read_auth_data()
+    with _auth_lock():
+        data = _read_auth_data()
     return data.get(f"{username}_hash", "")
 
 def must_change_password(username):
     init_auth()
-    data = _read_auth_data()
+    with _auth_lock():
+        data = _read_auth_data()
     return data.get(f"{username}_must_change", False)
 
 def set_password_changed(username):
@@ -275,7 +277,8 @@ def change_password(username, new_password):
 
 def get_lockout_remaining(username):
     init_auth()
-    data = _read_auth_data()
+    with _auth_lock():
+        data = _read_auth_data()
     lockout_key = f"{username}_lockout_until"
     if lockout_key in data:
         remaining = data[lockout_key] - time.time()

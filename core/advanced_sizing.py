@@ -213,34 +213,36 @@ def calculate_napier_steam_area(
         t_f = t_rankine - 459.67
     ksh = get_ksh(p1_psia, t_f)
 
-    # Critical pressure ratio for saturated steam (k ~= 1.3).
+    # Determine effective steam isentropic exponent before flow regime check so
+    # critical/subcritical classification is consistent with calculate_gas_relief_area.
     k_steam = 1.3
-    p_critical_ratio = (2.0 / (k_steam + 1.0)) ** (k_steam / (k_steam - 1.0))
+    t_eff = t_rankine if t_rankine is not None else (get_water_sat_temp_f(p1_psia) + 459.67)
+    z_steam = 1.0
+    k_sub = k_steam
+    try:
+        import CoolProp.CoolProp as CP
+        t_k = t_eff * 5.0 / 9.0
+        p_pa = p1_psia * 6894.757
+        z_cp = float(CP.PropsSI("Z", "T", t_k, "P", p_pa, "Water"))
+        a_cp = float(CP.PropsSI("speed_of_sound", "T", t_k, "P", p_pa, "Water"))
+        rho_cp = float(CP.PropsSI("D", "T", t_k, "P", p_pa, "Water"))
+        n_cp = (a_cp ** 2 * rho_cp) / p_pa
+        if 0.2 <= z_cp <= 1.2:
+            z_steam = z_cp
+        if 1.05 <= n_cp <= 1.6:
+            k_sub = n_cp
+    except Exception:
+        pass
+
+    p_critical_ratio = (2.0 / (k_sub + 1.0)) ** (k_sub / (k_sub - 1.0))
     flow_type = "CRITICAL" if p2_psia <= p_critical_ratio * p1_psia else "SUBCRITICAL"
 
     if flow_type == "SUBCRITICAL":
         from .gas_relief import calculate_gas_relief_area
-        t_eff = t_rankine if t_rankine is not None else (get_water_sat_temp_f(p1_psia) + 459.67)
-        z_steam = 1.0
-        k_sub = k_steam
-        try:
-            import CoolProp.CoolProp as CP
-            t_k = t_eff * 5.0 / 9.0
-            p_pa = p1_psia * 6894.757
-            z_cp = float(CP.PropsSI("Z", "T", t_k, "P", p_pa, "Water"))
-            a_cp = float(CP.PropsSI("speed_of_sound", "T", t_k, "P", p_pa, "Water"))
-            rho_cp = float(CP.PropsSI("D", "T", t_k, "P", p_pa, "Water"))
-            n_cp = (a_cp ** 2 * rho_cp) / p_pa
-            if 0.2 <= z_cp <= 1.2:
-                z_steam = z_cp
-            if 1.05 <= n_cp <= 1.6:
-                k_sub = n_cp
-        except Exception:
-            pass
         gas_res = calculate_gas_relief_area(
             w_lb_h=w_lb_h, p1_psia=p1_psia, p2_psia=p2_psia,
             t_rankine=t_eff, z=z_steam, mw=18.015, k=k_sub,
-            kd=kd, kb=1.0, kc=kc, num_valves=num_valves,
+            kd=kd, kb=kb, kc=kc, num_valves=num_valves,
         )
         a_req_per_valve = gas_res['Required_Area_sqin']
         letter = gas_res['Selected_Orifice_Letter']
@@ -254,10 +256,10 @@ def calculate_napier_steam_area(
             'Kn': kn,
             'Ksh': ksh,
             'Ksh_Basis': 'Subcritical steam sized via API 520 5.6.4 Eq (16) gas equation',
-            'Kb': 1.0,
+            'Kb': gas_res.get('Kb', 1.0),
             'Kc': kc,
             'Num_Valves': num_valves,
-            'Flow_Type': flow_type,
+            'Flow_Type': gas_res.get('Flow_Type', flow_type),
             'Subcritical_Method_Used': True,
         }
     
@@ -339,8 +341,12 @@ def area_relief_2phase_subcooled(
     if p2_bara >= p1_bara:
         raise ValidationError("Back pressure must be less than relieving pressure.")
     validate_positive(ps_bara, "Saturation Pressure (Ps)")
+    if ps_bara >= p1_bara:
+        raise ValidationError("Saturation pressure Ps must be strictly less than relieving pressure P1 for subcooled service.")
     validate_positive(rho1_kg_m3, "Liquid Density (rho1)")
     validate_positive(rho9_kg_m3, "Flashing Density (rho9)")
+    if rho9_kg_m3 > rho1_kg_m3:
+        raise ValidationError("Flashing density rho9 must be <= liquid density rho1.")
     validate_range(kd, "Discharge Coefficient (Kd)", KD_MIN, KD_MAX)
     validate_positive(kb, "Back Pressure Factor (Kb)")
     validate_positive(kc, "Combination Factor (Kc)")
@@ -365,7 +371,13 @@ def area_relief_2phase_subcooled(
     eta_a = P2 / P1
     high_subcooling = eta_s < eta_st
 
-    if high_subcooling:
+    if P2 >= Ps:
+        # Backpressure stays at or above saturation pressure: liquid never flashes
+        # in the nozzle (incompressible subcooled liquid flow).
+        critical_flow = False
+        pcf_bara = Ps / 1e5
+        G = math.sqrt(2.0 * rho1_kg_m3 * (P1 - P2))
+    elif high_subcooling:
         critical_flow = P2 <= Ps
         P = Ps if critical_flow else P2
         pcf_bara = Ps / 1e5
@@ -466,10 +478,10 @@ def calculate_subcooled_flashing_area_usc(
         ("q_gpm", q_gpm), ("p1_psia", p1_psia), ("ps_psia", ps_psia),
         ("rho1_lb_ft3", rho1_lb_ft3), ("rho9_lb_ft3", rho9_lb_ft3),
     ):
-        if value is None or value <= 0:
-            raise ValueError(f"{name} must be positive.")
-    if p2_psia is None or p2_psia < 0:
-        raise ValueError("p2_psia must be non-negative.")
+        if value is None or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive.")
+    if p2_psia is None or not math.isfinite(p2_psia) or p2_psia < 0:
+        raise ValueError("p2_psia must be finite and non-negative.")
     if p2_psia >= p1_psia:
         raise ValueError("Back pressure must be less than relieving pressure.")
     if ps_psia >= p1_psia:

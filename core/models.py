@@ -1,10 +1,15 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Optional, Dict, List, Any, Literal
 
 from .constants import (
     KD_MIN, KD_MAX, KW_MIN, KW_MAX, KP_MIN, KP_MAX,
     Z_MIN, Z_MAX, K_MIN, K_MAX, F_FACTOR_MIN, F_FACTOR_MAX,
+    DEFAULT_STEEL_ROUGHNESS_IN,
 )
+
+
+class _StrictInputModel(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
 
 
 # =============================================================================
@@ -139,7 +144,7 @@ class ThermalExpansionInput(BaseModel):
         return self
 
 
-class PipingInletInput(BaseModel):
+class PipingInletInput(_StrictInputModel):
     flow_gpm: Optional[float] = Field(None, ge=0, description="Volumetric flow (US GPM)")
     flow_rate_lb_h: Optional[float] = Field(None, gt=0, description="Mass flow (lb/h)")
     fluid_density_lb_ft3: float = Field(gt=0, description="Fluid density (lb/ft3)")
@@ -150,7 +155,7 @@ class PipingInletInput(BaseModel):
     fittings_90deg: int = Field(default=0, ge=0, description="Number of 90° elbows")
     fittings_45deg: int = Field(default=0, ge=0, description="Number of 45° elbows")
     gate_valves: int = Field(default=0, ge=0, description="Number of gate valves")
-    roughness_in: float = Field(default=0.00015, ge=0, description="Pipe roughness (inches)")
+    roughness_in: float = Field(default=DEFAULT_STEEL_ROUGHNESS_IN, ge=0, description="Pipe roughness (inches)")
     valve_type: Literal["conventional", "balanced_bellows", "pilot"] = Field(default="conventional")
     remote_sensing: bool = Field(default=False, description="Remote sensing line for pilot valve")
 
@@ -161,7 +166,7 @@ class PipingInletInput(BaseModel):
         return self
 
 
-class ConvertInput(BaseModel):
+class ConvertInput(_StrictInputModel):
     value: float
     from_unit: str
     to_unit: str

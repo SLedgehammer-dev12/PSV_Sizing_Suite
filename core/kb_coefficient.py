@@ -2,6 +2,8 @@ import math
 import logging
 from typing import Dict, List, Tuple
 
+from .constants import ATMOSPHERIC_PSIA
+
 logger = logging.getLogger(__name__)
 
 # API 520 Part I 10th ed. Figure 31 — Backpressure correction factor Kb for
@@ -62,7 +64,7 @@ def select_kb_curve(overpressure_pct: float) -> Tuple[Dict[float, float], str]:
     return KB_BALANCED_BELLOWS_21PCT, "21%"
 
 
-def get_backpressure_percent(back_pressure_psia, set_pressure_psig, atm_psia=14.6959):
+def get_backpressure_percent(back_pressure_psia, set_pressure_psig, atm_psia=ATMOSPHERIC_PSIA):
     """Back pressure as percentage of set (gauge) pressure."""
     if set_pressure_psig <= 0:
         return 0.0
@@ -129,7 +131,7 @@ def get_kb(
     set_pressure_psig: float,
     valve_type: str = "conventional",
     overpressure_pct: float = 10.0,
-    atm_psia: float = 14.6959,
+    atm_psia: float = ATMOSPHERIC_PSIA,
 ) -> float:
     """
     Calculate back pressure correction factor Kb per API 520 Part I 10th ed.
@@ -180,14 +182,16 @@ def get_kb(
     return interpolate_kb(bp_pct, curve)
 
 
-# Gas critical back pressure ratio per API 520
+# Recommended maximum backpressure-to-set-pressure ratio per API 520 Part I §5.3.3
 def get_critical_back_pressure_ratio(valve_type: str = "conventional") -> float:
     """
-    Return the critical back pressure ratio (P2/P1) for flow regime determination.
+    Return the recommended maximum backpressure ratio (Pb_gauge / Pset_gauge)
+    per API 520 Part I §5.3.3. Note: thermodynamic critical flow ratio Pcf/P1
+    is a function of k, not valve type.
 
-    Conventional: 0.5 (50% of set gauge)
-    Balanced bellows: 0.6 (60% of set gauge)
+    Conventional: 0.10–0.50 (conservative 0.50 upper bound)
+    Balanced bellows / Pilot: 0.50 (50% of set gauge per API 520 §5.3.3.2.3)
     """
-    if valve_type == "balanced_bellows":
-        return 0.6
+    if valve_type in ("balanced_bellows", "pilot"):
+        return 0.5
     return 0.5

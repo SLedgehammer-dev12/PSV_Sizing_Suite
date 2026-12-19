@@ -124,7 +124,7 @@ function App() {
                 {activeMeta.standard}
               </Text>
             </div>
-            <Tag color="blue" style={{ margin: 0, fontWeight: 600 }}>v2.4.0</Tag>
+            <Tag color="blue" style={{ margin: 0, fontWeight: 600 }}>v2.5.0</Tag>
           </Header>
           <Content style={{ margin: 24 }}>
             {renderContent(selectedKey)}

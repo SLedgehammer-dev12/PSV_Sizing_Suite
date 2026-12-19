@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core import __version__
 from core.direct_integration import calculate_direct_integration_area
@@ -39,26 +39,20 @@ from core.two_phase import (
 from core.fire_scenarios import (
     calculate_fire_wetted_load,
     calculate_fire_unwetted_area,
-    calculate_heat_absorption,
-    get_env_factor,
     ENV_FACTORS,
 )
 from core.thermal_expansion import calculate_thermal_expansion_load
-from core.blowby import calculate_blowby_flowrate
 from core.valve_selection import select_orifice, API_ORIFICE_AREAS
 from core.vendor_catalog import get_vendor_valves, get_family_data, catalog_quality_summary
-from core.kb_coefficient import (
-    get_kb, select_kb_curve,
-    KB_BALANCED_BELLOWS_10PCT, KB_BALANCED_BELLOWS_16PCT, KB_BALANCED_BELLOWS_21PCT,
-)
+from core.kb_coefficient import get_kb, select_kb_curve
 from core.piping import (
     calculate_inlet_pressure_drop,
     calculate_compressible_pipe_drop,
     evaluate_inlet_rule,
-    check_outlet_rule,
 )
 from core.valve_types import calculate_pilot_gas_area, calculate_pilot_liquid_area
 from core.units import convert, HAS_PINT
+from core.constants import ATMOSPHERIC_PSIA
 from core.validation import ValidationError
 from core.engine import ReliefCase, size_relief_case, STANDARD_EDITION
 
@@ -129,14 +123,24 @@ async def root():
         "standards": ["API 520 Part I", "API 521", "ASME Section VIII"],
         "units_backend": "pint" if HAS_PINT else "fallback",
         "endpoints": {
+            "/api/v1/size": "Unified relief sizing engine",
             "/api/v1/liquid-relief": "Liquid relief sizing",
             "/api/v1/gas-relief": "Gas/vapor relief sizing",
+            "/api/v1/direct-integration": "API 520 Annex B direct integration",
             "/api/v1/two-phase": "Two-phase (Omega method) sizing",
             "/api/v1/two-phase-subcooled": "Subcooled flashing (Annex C.2.3) sizing",
+            "/api/v1/two-phase-non-flashing": "Non-flashing (frozen) two-phase sizing",
+            "/api/v1/two-phase-close-boiling": "Close-boiling analytical Omega sizing",
+            "/api/v1/two-phase-non-condensable": "Flashing with non-condensable gas sizing",
+            "/api/v1/two-phase-flash": "EOS two-phase flash Omega helper",
             "/api/v1/fire-wetted": "Fire wetted relief sizing",
             "/api/v1/fire-unwetted": "Fire unwetted relief sizing",
             "/api/v1/thermal-expansion": "Thermal expansion relief sizing",
             "/api/v1/piping-check": "Inlet/outlet piping pressure drop check",
+            "/api/v1/piping/compressible": "Compressible Fanno piping check",
+            "/api/v1/geometry/3d/{letter}": "Parametric 3D PSV mesh (JSON/STL/OBJ)",
+            "/api/v1/self-test": "Engineering benchmark verification suite",
+            "/api/v1/projects": "SQLite project & tag database",
             "/api/v1/convert": "Unit conversion",
             "/api/v1/orifices": "List API orifice areas",
             "/api/v1/valves/{letter}": "Vendor valves for orifice letter",
@@ -304,6 +308,12 @@ class TwoPhaseNonFlashingRequest(BaseModel):
     kc: float = Field(default=1.0, ge=0.1, le=1.0)
     num_valves: int = Field(default=1, ge=1, le=100)
 
+    @model_validator(mode="after")
+    def _check_pressures(self):
+        if self.p_back_psia >= self.p0_psia:
+            raise ValueError("p_back_psia must be less than p0_psia")
+        return self
+
 
 class TwoPhaseCloseBoilingRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
@@ -320,6 +330,12 @@ class TwoPhaseCloseBoilingRequest(BaseModel):
     kb: float = Field(default=1.0, ge=0.1, le=1.0)
     kc: float = Field(default=1.0, ge=0.1, le=1.0)
     num_valves: int = Field(default=1, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _check_pressures(self):
+        if self.p_back_psia >= self.p0_psia:
+            raise ValueError("p_back_psia must be less than p0_psia")
+        return self
 
 
 class TwoPhaseNonCondensableRequest(BaseModel):
@@ -341,6 +357,12 @@ class TwoPhaseNonCondensableRequest(BaseModel):
     kb: float = Field(default=1.0, ge=0.1, le=1.0)
     kc: float = Field(default=1.0, ge=0.1, le=1.0)
     num_valves: int = Field(default=1, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _check_pressures(self):
+        if self.p_back_psia >= self.p0_psia:
+            raise ValueError("p_back_psia must be less than p0_psia")
+        return self
 
 
 @app.post("/api/v1/two-phase-non-flashing")
@@ -442,6 +464,14 @@ def fire_wetted(req: FireWettedRequest):
                 kb=req.kb,
             )
         else:
+            if req.kb is not None:
+                kb_eff = req.kb
+            elif req.valve_type == "balanced_bellows":
+                p1_gauge = max(req.p1_psia - ATMOSPHERIC_PSIA, 0.0)
+                set_psig = p1_gauge / 1.21  # API 521 fire case: 21% overpressure
+                kb_eff = get_kb(req.p2_psia, set_psig, req.valve_type, 21.0, ATMOSPHERIC_PSIA)
+            else:
+                kb_eff = 1.0
             gas_res = calculate_gas_relief_area(
                 w_lb_h=w_lb_h,
                 p1_psia=req.p1_psia,
@@ -450,7 +480,7 @@ def fire_wetted(req: FireWettedRequest):
                 z=req.z,
                 mw=req.mw,
                 k=req.k,
-                kb=req.kb if req.kb is not None else 1.0,
+                kb=kb_eff,
             )
         gas_res['valve_type'] = req.valve_type
         gas_res['Relief_Load_lb_h'] = w_lb_h
@@ -596,9 +626,9 @@ def get_valves(
 
 
 @app.get("/api/v1/kb-curve")
-def kb_curve(valve_type: str = "balanced_bellows", overpressure: float = 10.0):
-    if valve_type == "conventional":
-        return {"valve_type": "conventional", "kb": 1.0}
+def kb_curve(valve_type: Literal["conventional", "balanced_bellows", "pilot"] = "balanced_bellows", overpressure: float = 10.0):
+    if valve_type in ("conventional", "pilot"):
+        return {"valve_type": valve_type, "kb": 1.0}
     curve, basis = select_kb_curve(overpressure)
     return {
         "valve_type": valve_type,
@@ -693,8 +723,8 @@ def create_project(req: ProjectCreateRequest):
         return db.get_project(pid)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except sqlite3.Error as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except sqlite3.Error:
+        raise HTTPException(status_code=400, detail="Database error while creating project")
 
 
 @app.delete("/api/v1/projects/{project_id}")
@@ -796,6 +826,8 @@ def get_psv_3d_geometry(
     format: Literal["json", "stl", "obj"] = "json",
 ):
     letter = orifice_letter.upper()
+    if letter not in API_ORIFICE_AREAS:
+        raise HTTPException(status_code=422, detail=f"Invalid API 526 orifice letter: {orifice_letter}")
     mesh = build_psv_3d_mesh(orifice_letter=letter, valve_type=valve_type, cutaway=cutaway)
     fmt = format.lower()
     if fmt == "stl":
@@ -814,6 +846,7 @@ def get_psv_3d_geometry(
 
 
 class CompressiblePipeRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     w_lb_h: float = Field(gt=0)
     p_in_psia: float = Field(gt=0)
     t_rankine: float = Field(gt=0)
@@ -865,6 +898,7 @@ def api_self_test():
 
 
 class DirectIntegrationRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     fluid: Union[str, Dict[str, float]]
     w_lb_h: float = Field(gt=0)
     p1_psia: float = Field(gt=0)
@@ -876,8 +910,15 @@ class DirectIntegrationRequest(BaseModel):
     num_valves: int = Field(default=1, ge=1, le=100)
     eos: Literal["HEOS", "PR", "SRK"] = "HEOS"
 
+    @model_validator(mode="after")
+    def _check_pressures(self):
+        if self.p2_psia >= self.p1_psia:
+            raise ValueError("p2_psia must be less than p1_psia")
+        return self
+
 
 class TwoPhaseFlashRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     fluid: Union[str, Dict[str, float]]
     p0_psia: float = Field(gt=0)
     t0_rankine: Optional[float] = Field(default=None, gt=0)

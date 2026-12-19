@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Card, Form, InputNumber, Select, Checkbox, Button, Row, Col, Statistic, Alert, Table, Divider, Space, message,
 } from 'antd';
-import { calculateFireWetted, getEnvFactors, getValvesSafe, downloadGeometry3D } from '../api';
+import { calculateFireWetted, getEnvFactors, getValvesSafe, downloadGeometry3D, extractApiError } from '../api';
 
 function FireWettedForm() {
   const [form] = Form.useForm();
@@ -25,9 +25,12 @@ function FireWettedForm() {
   const onFinish = async (values) => {
     setLoading(true);
     try {
+      const fFactorNum = typeof values.f_factor === 'string'
+        ? (envFactors[values.f_factor] ?? 1.0)
+        : Number(values.f_factor ?? 1.0);
       const res = await calculateFireWetted({
         a_wetted_sqft: values.a_wetted_sqft,
-        f_factor: values.f_factor,
+        f_factor: fFactorNum,
         heat_of_vap_btu_lb: values.heat_of_vap_btu_lb,
         p1_psia: values.p1_psia,
         p2_psia: values.p2_psia ?? 14.6959,
@@ -42,7 +45,7 @@ function FireWettedForm() {
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Calculation failed');
+      message.error(extractApiError(err, 'Calculation failed'));
     } finally {
       setLoading(false);
     }
@@ -54,7 +57,7 @@ function FireWettedForm() {
         <Card title="Fire Wetted Relief - Input" variant="outlined">
           <Form form={form} layout="vertical" onFinish={onFinish}
             initialValues={{
-              a_wetted_sqft: 500, f_factor: 1.0,
+              a_wetted_sqft: 500, f_factor: 'Bare vessel (no insulation)',
               heat_of_vap_btu_lb: 150, p1_psia: 100, p2_psia: 14.7,
               t_rankine: 600, z: 0.9, mw: 28, k: 1.3, adequate_drainage: false,
             }}>
@@ -63,9 +66,11 @@ function FireWettedForm() {
             </Form.Item>
             <Form.Item name="f_factor" label="Environment Factor (F)">
               <Select>
-                {Object.entries(envFactors).map(([key, val]) => (
-                  <Select.Option key={key} value={val}>{key} ({val})</Select.Option>
-                ))}
+                {Object.entries(envFactors)
+                  .filter(([, val]) => val > 0)
+                  .map(([key, val]) => (
+                    <Select.Option key={key} value={key}>{key} ({val})</Select.Option>
+                  ))}
               </Select>
             </Form.Item>
             <Form.Item name="heat_of_vap_btu_lb" label="Latent Heat (Btu/lb)" rules={[{ required: true }]}>

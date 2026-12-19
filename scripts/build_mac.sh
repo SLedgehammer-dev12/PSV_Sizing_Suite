@@ -44,19 +44,38 @@ pyinstaller --noconsole \
     --icon "assets/icon.icns" \
     --add-data "vendor_data:vendor_data" \
     --osx-bundle-identifier "com.psv.sizing-suite" \
-    --target-arch "${ARCH}" \
+    --target-architecture "${ARCH}" \
+    --noupx \
     --hidden-import desktop.auth \
+    --hidden-import desktop.base_tab \
+    --hidden-import desktop.theme \
     --hidden-import desktop.tabs \
     --hidden-import desktop.tabs_extra \
     --hidden-import desktop.workers \
     --hidden-import desktop.graph_window \
     --hidden-import desktop.vendor_window \
     --hidden-import desktop.report_generator \
+    --hidden-import desktop.db_window \
+    --hidden-import desktop.piping_window \
+    --hidden-import desktop.self_test_window \
+    --hidden-import desktop.unit_converter_window \
+    --hidden-import desktop.viewer_3d \
     --hidden-import core.kb_coefficient \
     --hidden-import core.units \
     --hidden-import core.piping \
     --hidden-import core.valve_types \
     --hidden-import core.advanced_sizing \
+    --hidden-import core.direct_integration \
+    --hidden-import core.geometry_3d \
+    --hidden-import core.self_test \
+    --hidden-import core.storage \
+    --hidden-import core.engine \
+    --hidden-import core.thermo_props \
+    --hidden-import core.constants \
+    --hidden-import core.updater \
+    --hidden-import core.validation \
+    --hidden-import core.noise \
+    --hidden-import core.reaction_force \
     --hidden-import core.unit_converter \
     --hidden-import core.vendor_catalog \
     --hidden-import core.valve_selection \
@@ -68,6 +87,10 @@ pyinstaller --noconsole \
     --hidden-import core.blowby \
     --hidden-import core \
     --hidden-import desktop.app \
+    --hidden-import sqlite3 \
+    --hidden-import certifi \
+    --hidden-import cryptography \
+    --hidden-import cryptography.hazmat.primitives.asymmetric.ed25519 \
     --hidden-import PyQt5 \
     --hidden-import PyQt5.QtCore \
     --hidden-import PyQt5.QtGui \
@@ -77,6 +100,8 @@ pyinstaller --noconsole \
     --hidden-import matplotlib.backends.backend_qt5agg \
     --hidden-import matplotlib.figure \
     --hidden-import matplotlib.pyplot \
+    --hidden-import mpl_toolkits.mplot3d \
+    --hidden-import mpl_toolkits.mplot3d.art3d \
     --hidden-import numpy \
     --hidden-import CoolProp \
     --hidden-import CoolProp.CoolProp \

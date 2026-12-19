@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Card, Form, InputNumber, Button, Row, Col, Statistic, Alert, Table, Divider, Space, message,
 } from 'antd';
-import { calculateTwoPhase, getValvesSafe, downloadGeometry3D } from '../api';
+import { calculateTwoPhase, getValvesSafe, downloadGeometry3D, extractApiError } from '../api';
 
 function TwoPhaseForm() {
   const [form] = Form.useForm();
@@ -35,7 +35,7 @@ function TwoPhaseForm() {
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Calculation failed');
+      message.error(extractApiError(err, 'Calculation failed'));
     } finally {
       setLoading(false);
     }

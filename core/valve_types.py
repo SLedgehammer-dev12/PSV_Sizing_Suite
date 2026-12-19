@@ -62,6 +62,8 @@ def calculate_pilot_gas_area(
     p_cf = p1_psia * ((2.0 / (k + 1.0)) ** (k / (k - 1.0)))
     flow_type = "CRITICAL" if p2_psia <= p_cf else "SUBCRITICAL"
 
+    c = None
+    f2 = None
     if flow_type == "CRITICAL":
         c = calculate_c_coefficient(k)
         term_sqrt = math.sqrt((z * t_rankine) / mw)
@@ -78,15 +80,24 @@ def calculate_pilot_gas_area(
 
     a_req_per_valve = a_req / num_valves
     letter, selected_area = select_orifice(a_req_per_valve)
+    loading_pct = (
+        a_req_per_valve / selected_area * 100.0
+        if (letter != 'Multiple Valves Required' and isinstance(selected_area, (int, float)) and selected_area > 0)
+        else None
+    )
 
     return {
         'Flow_Type': flow_type,
+        'Critical_Pressure_psia': p_cf,
+        'C_Coefficient': c,
+        'F2_Coefficient': f2,
         'Kd': kd,
         'Kb': kb_eff,
         'Kc': kc,
         'Required_Area_sqin': a_req_per_valve,
         'Selected_Orifice_Letter': letter,
         'Selected_Orifice_Area_sqin': selected_area,
+        'Orifice_Loading_Pct': loading_pct,
         'Num_Valves': num_valves,
     }
 
@@ -137,11 +148,11 @@ def calculate_pilot_liquid_area(
                 a_req_final = (q_gpm / (LIQUID_FORMULA_CONSTANT * kd * kw * kc * kv)) * math.sqrt(g / delta_p)
                 a_req_final_per_valve = a_req_final / num_valves
                 new_letter, new_selected_area = _select(a_req_final_per_valve)
-                if isinstance(new_selected_area, float):
-                    if new_letter == final_letter:
-                        converged = True
-                        break
-                elif abs(a_req_final_per_valve - prev_area) / max(prev_area, 1e-12) < 1e-4:
+                if new_letter == 'Multiple Valves Required':
+                    is_converged = abs(a_req_final_per_valve - prev_area) / max(prev_area, 1e-12) < 1e-4
+                else:
+                    is_converged = (new_letter == final_letter)
+                if is_converged:
                     final_letter, final_selected_area = new_letter, new_selected_area
                     converged = True
                     break
@@ -156,9 +167,21 @@ def calculate_pilot_liquid_area(
         final_selected_area = selected_area
         converged = True
 
+    loading_pct = (
+        a_req_final_per_valve / final_selected_area * 100.0
+        if (final_letter != 'Multiple Valves Required' and isinstance(final_selected_area, (int, float)) and final_selected_area > 0)
+        else None
+    )
+
     return {
+        'Required_Area_No_Visc_sqin': a_req_no_visc_per_valve,
         'Kd': kd,
         'Kc': kc,
+        'Kw': kw,
+        'Kp': 1.0,
+        'Overpressure_Pct': 10.0,
+        'Valve_Type': 'pilot',
+        'Method': 'certified',
         'Reynolds_Number': re,
         'Kv': kv,
         'Kv_Basis': kv_basis,
@@ -167,6 +190,7 @@ def calculate_pilot_liquid_area(
         'Required_Area_Final_sqin': a_req_final_per_valve,
         'Selected_Orifice_Letter': final_letter,
         'Selected_Orifice_Area_sqin': final_selected_area,
+        'Orifice_Loading_Pct': loading_pct,
         'Num_Valves': num_valves,
         'Orifice_Iteration_Converged': converged,
     }

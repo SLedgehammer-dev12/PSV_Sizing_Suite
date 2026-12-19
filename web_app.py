@@ -8,7 +8,8 @@ from core.two_phase import calculate_two_phase_area, calculate_omega_flashing
 from core.fire_scenarios import calculate_fire_wetted_load, calculate_fire_unwetted_area
 from core.thermal_expansion import calculate_thermal_expansion_load
 from core.valve_types import calculate_pilot_liquid_area, calculate_pilot_gas_area
-from core.constants import PRELIM_KD_LIQUID, PRELIM_KD_GAS
+from core.constants import PRELIM_KD_LIQUID, PRELIM_KD_GAS, ATMOSPHERIC_PSIA
+from core.kb_coefficient import get_kb
 from core.geometry_3d import build_psv_3d_mesh, export_stl_bytes
 from core.self_test import run_benchmark_suite
 from core.vendor_catalog import get_vendor_valves
@@ -211,10 +212,13 @@ if st.session_state.get("force_change", False):
         elif new_pw != new_pw2:
             st.error("Parolalar eslesmiyor.")
         else:
-            change_password(st.session_state.role, new_pw)
-            st.session_state.force_change = False
-            st.success("Parola degistirildi.")
-            st.rerun()
+            try:
+                change_password(st.session_state.role, new_pw)
+                st.session_state.force_change = False
+                st.success("Parola degistirildi.")
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
     st.stop()
 
 if st.sidebar.button("Cikis Yap"):
@@ -358,9 +362,15 @@ elif page == "2. Gas/Vapor Relief (Gaz Tahliye)":
                     kc=gas_kc, num_valves=num_valves,
                 )
             else:
+                if gas_valve_type == "balanced_bellows":
+                    p1_gauge = max(p1_psia - ATMOSPHERIC_PSIA, 0.0)
+                    set_psig_est = p1_gauge / 1.10
+                    gas_kb = get_kb(p2_psia, set_psig_est, gas_valve_type, 10.0, ATMOSPHERIC_PSIA)
+                else:
+                    gas_kb = 1.0
                 res = calculate_gas_relief_area(
                     w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k,
-                    kd=PRELIM_KD_GAS, kc=gas_kc, num_valves=num_valves,
+                    kd=PRELIM_KD_GAS, kb=gas_kb, kc=gas_kc, num_valves=num_valves,
                 )
             letter = display_results(res, 'Required_Area_sqin')
             render_stl_download(letter, valve_type=gas_valve_type)
@@ -453,7 +463,7 @@ elif page == "4. Fire Wetted (Yangın Islak Yüzey)":
         else:
             hvap = st.number_input("Latent Heat of Vap (Btu/lb)", value=50.0, format="%.1f")
 
-        f_factor = st.number_input("Environment Factor (F)", value=1.0, format="%.2f", min_value=0.1, max_value=1.0)
+        f_factor = st.number_input("Environment Factor (F)", value=1.0, format="%.3f", min_value=0.03, max_value=1.0)
 
         adequate_drainage = st.checkbox(
             "Yeterli drenaj ve itfaiye mudahalesi (API 521 4.4.13.2.4.2)", value=False,
@@ -528,20 +538,29 @@ elif page == "5. Fire Unwetted (Yangın Kuru Yüzey)":
             a_req, f_prime = calculate_fire_unwetted_area(area, p1_psia, t_gas, t_wall, k)
             from core.valve_selection import select_orifice
             letter, sel_area = select_orifice(a_req)
-            st.markdown("### Sonuçlar")
-            r1, r2, r3 = st.columns(3)
-            r1.metric("F' Factor", f"{f_prime:.5f}")
-            r2.metric("Gerekli Alan (sq.inch)", f"{a_req:.4f}")
-            r3.metric("Seçilen Orifis", f"{letter} ({sel_area} sq.in)")
+            loading_pct = (
+                (a_req / sel_area) * 100.0
+                if (letter != "Multiple Valves Required" and isinstance(sel_area, (int, float)) and sel_area > 0)
+                else None
+            )
+            res = {
+                "Required_Area_sqin": a_req,
+                "Selected_Orifice_Letter": letter,
+                "Selected_Orifice_Area_sqin": sel_area,
+                "Orifice_Loading_Pct": loading_pct,
+                "F_Prime": f_prime,
+            }
+            st.info(f"F' Factor: {f_prime:.5f}")
+            letter = display_results(res, "Required_Area_sqin")
             render_stl_download(letter)
             st.markdown("### Uygun Ticari Vanalar (Vendor DB)")
             valves = get_vendor_valves(letter)
             if valves:
                 render_vendor_table(valves)
             else:
-                st.info("Bu orifis için veritabanında ticari vana bulunamadı.")
+                st.info("Bu orifis icin veritabaninda ticari vana bulunamadi.")
         except Exception as e:
-            st.error(f"Hesaplama hatası: {e}")
+            st.error(f"Hesaplama hatasi: {e}")
 
 elif page == "6. Thermal Expansion (Termal Genleşme)":
     st.markdown("### Girdiler (Inputs)")

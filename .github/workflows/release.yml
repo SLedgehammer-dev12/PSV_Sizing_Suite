@@ -136,7 +136,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: '3.12'
           cache: 'pip'
 
       - name: Install dependencies
@@ -197,18 +197,7 @@ jobs:
             --exclude-module PyQt5.QtXml \
             main.py
 
-      - name: Create DMG
-        run: |
-          VERSION=$(python3 -c "import sys; sys.path.insert(0,'.'); from core import __version_tag__; print(__version_tag__)")
-          APP="dist/PSV_Sizing_Suite_${VERSION}.app"
-          if [ -d "$APP" ]; then
-            hdiutil create -srcfolder "$APP" \
-              -volname "PSV_Sizing_Suite_${VERSION}" \
-              -fs HFS+ -format UDZO -imagekey zlib-level=9 \
-              "dist/PSV_Sizing_Suite_${VERSION}.dmg"
-          fi
-
-      # Optional: code sign with a Developer ID cert (requires secrets configured).
+      # Optional: code sign .app BEFORE packaging into DMG (requires secrets configured).
       - name: Code sign .app (optional)
         if: env.APPLE_DEVELOPER_ID != ''
         env:
@@ -225,6 +214,17 @@ jobs:
           security import /tmp/dev_id.p12 -k build.keychain -P "$APPLE_CERT_PASSWORD" -A
           security set-key-partition-list -S apple-tool:,apple: -s -k temp build.keychain
           codesign --deep --force --options runtime --sign "$APPLE_DEVELOPER_ID" "$APP"
+
+      - name: Create DMG
+        run: |
+          VERSION=$(python3 -c "import sys; sys.path.insert(0,'.'); from core import __version_tag__; print(__version_tag__)")
+          APP="dist/PSV_Sizing_Suite_${VERSION}.app"
+          if [ -d "$APP" ]; then
+            hdiutil create -srcfolder "$APP" \
+              -volname "PSV_Sizing_Suite_${VERSION}" \
+              -fs HFS+ -format UDZO -imagekey zlib-level=9 \
+              "dist/PSV_Sizing_Suite_${VERSION}.dmg"
+          fi
 
       - name: Generate SHA-256 checksums
         run: |

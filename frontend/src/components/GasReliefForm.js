@@ -3,7 +3,7 @@ import {
   Card, Form, Input, InputNumber, Select, Button, Row, Col, Statistic,
   Table, Alert, Divider, message, Space,
 } from 'antd';
-import { calculateGasRelief, calculateDirectIntegration, getValvesSafe, downloadGeometry3D } from '../api';
+import { calculateGasRelief, calculateDirectIntegration, getValvesSafe, downloadGeometry3D, extractApiError } from '../api';
 
 function GasReliefForm() {
   const [form] = Form.useForm();
@@ -51,7 +51,7 @@ function GasReliefForm() {
       setValves(v.valves || []);
       message.success('Calculation completed');
     } catch (err) {
-      message.error(err.response?.data?.detail || 'Calculation failed');
+      message.error(extractApiError(err, 'Calculation failed'));
     } finally {
       setLoading(false);
     }
@@ -119,28 +119,33 @@ function GasReliefForm() {
             </Form.Item>
             <Row gutter={12}>
               <Col span={8}>
-                <Form.Item name="z" label="Z" tooltip="Compressibility factor at relieving P1, T1" rules={[{ required: true }]}>
-                  <InputNumber min={0.1} max={3} step={0.05} style={{ width: '100%' }} />
+                <Form.Item name="z" label="Z" tooltip="Compressibility factor at relieving P1, T1" rules={[{ required: sizingMethod !== 'annex_b' }]}>
+                  <InputNumber min={0.01} max={2.0} step={0.05} style={{ width: '100%' }} />
                 </Form.Item>
               </Col>
               <Col span={8}>
-                <Form.Item name="mw" label="MW" rules={[{ required: true }]}>
+                <Form.Item name="mw" label="MW" rules={[{ required: sizingMethod !== 'annex_b' }]}>
                   <InputNumber min={1} style={{ width: '100%' }} />
                 </Form.Item>
               </Col>
               <Col span={8}>
-                <Form.Item name="k" label="k (Cp/Cv)" tooltip="Specific heat ratio (ideal gas Cp/Cv)" rules={[{ required: true }]}>
-                  <InputNumber min={1.0} max={2.0} step={0.05} style={{ width: '100%' }} />
+                <Form.Item name="k" label="k (Cp/Cv)" tooltip="Specific heat ratio (ideal gas Cp/Cv)" rules={[{ required: sizingMethod !== 'annex_b' }]}>
+                  <InputNumber min={1.001} max={2.5} step={0.05} style={{ width: '100%' }} />
                 </Form.Item>
               </Col>
             </Row>
             <Form.Item name="valve_type" label="Valve Type">
-              <Select>
+              <Select onChange={setValveType}>
                 <Select.Option value="conventional">Conventional</Select.Option>
                 <Select.Option value="balanced_bellows">Balanced Bellows</Select.Option>
                 <Select.Option value="pilot">Pilot Operated</Select.Option>
               </Select>
             </Form.Item>
+            {valveType === 'balanced_bellows' && (
+              <Form.Item name="set_pressure_psig" label="Set Pressure (psig)" tooltip="Required to evaluate API 520 Fig. 31 Kb backpressure correction">
+                <InputNumber min={1} style={{ width: '100%' }} />
+              </Form.Item>
+            )}
             <Form.Item name="num_valves" label="Parallel Valves">
               <InputNumber min={1} max={10} style={{ width: '100%' }} />
             </Form.Item>
@@ -181,7 +186,7 @@ function GasReliefForm() {
             </Card>
             <Divider />
             <Card title={`Vendor Valves (${valves.length} found)`} variant="outlined">
-              <Table dataSource={valves} columns={valveColumns} rowKey="model_code"
+              <Table dataSource={valves} columns={valveColumns} rowKey={(r, i) => `${r.model_code}-${i}`}
                 size="small" pagination={{ pageSize: 5 }} />
             </Card>
           </>
